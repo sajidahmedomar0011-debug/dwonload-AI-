@@ -186,8 +186,22 @@ def fetch_video():
         return jsonify(error="সঠিক লিংক দিন (http/https দিয়ে শুরু হতে হবে)"), 400
 
     try:
-        with yt_dlp.YoutubeDL({**base_opts(), "skip_download": True}) as ydl:
-            info = ydl.extract_info(url, download=False)
+        # একাধিক client দিয়ে চেষ্টা — YouTube bot-check এলে পরেরটা চালু হয়
+        info, last_err = None, None
+        for client, fmt in build_attempts(url, "best"):
+            opts = {**base_opts(), "skip_download": True, "format": fmt}
+            if client:
+                opts["extractor_args"] = {"youtube": {"player_client": client}}
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+                last_err = None
+                break
+            except Exception as exc:
+                last_err = exc
+                print(f"[Fetch] client={client} -> {clean_err(exc)}")
+        if info is None:
+            return jsonify(error=clean_err(last_err) if last_err else "লিঙ্ক পড়া যায়নি"), 502
 
         # প্লেলিস্ট হলে প্রথম ভিডিও নেয়
         if info.get("entries"):
@@ -310,15 +324,23 @@ def cleanup_old_files():
 
 def build_attempts(url, selector):
     """একাধিক কৌশলে চেষ্টা করার তালিকা তৈরি করে।
-    প্রথমে ব্যবহারকারীর বাছাই কোয়ালিটি, তারপর জেনেরিক,
-    তারপর ইউটিউবের অন্য ক্লায়েন্ট।
+    YouTube এখন default client-এ bot-check দেয় ("Sign in to confirm you're not a bot"
+    ও "Failed to extract any player response") — তাই android_creator দিয়ে শুরু
+    (কাজ করছে + পূর্ণ 1080p ফরম্যাট দেয়), তারপর default, তারপর বাকি client গুলো।
     """
     generic = "bestvideo*+bestaudio/best" if HAS_FFMPEG else "best"
     attempts = [(None, selector), (None, generic)]
 
     if "youtu" in url:
-        for client in (["tv", "web_safari"], ["android_vr"], ["ios"], ["mweb"]):
-            attempts.append((client, generic))
+        yt_attempts = [
+            (["android_creator"], selector),
+            (["android_creator"], generic),
+            (None, selector),
+            (None, generic),
+        ]
+        for client in (["android_vr"], ["tv", "web_safari"], ["ios"], ["mweb"]):
+            yt_attempts.append((client, generic))
+        return yt_attempts
     return attempts
 
 
