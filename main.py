@@ -10,14 +10,20 @@ YouTube, Instagram, Facebook, TikTok, X(Twitter), Pinterest সহ
 শুরু করতে:  python main.py
 """
 
+import hashlib
+import html
 import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 
 # Windows terminal অনেক সময় cp1252 ব্যবহার করে, তাই শুরুতেই UTF-8 ঠিক করে দিই
@@ -30,7 +36,7 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
         pass
 
 import yt_dlp
-from flask import Flask, jsonify, request, send_file, send_from_directory
+from flask import Flask, Response, jsonify, request, send_file, send_from_directory
 
 # ============================================================
 # কনফিগারেশন
@@ -45,6 +51,12 @@ COOKIES = os.path.join(BASE_DIR, "cookies.txt")  # প্রাইভেট/ল�
 INDEX_FILE = "index.html"
 PORT = int(os.environ.get("PORT", 3000))
 FILE_TTL = 3600  # ডাউনলোড করা ফাইল কতক্ষণ থাকবে (সেকেন্ড)
+
+# স্ট্রিমিং (no storage) — resolve করা সোর্স লিঙ্ক সাময়িকভাবে cache-এ রাখা হয়,
+# যাতে SEE/DOWNLOAD চাপার সময় বারবার yt-dlp না চালাতে হয়।
+MEDIA_CACHE = {}             # { sha1_key: {"ts": float, "data": dict} }
+MEDIA_CACHE_TTL = 600        # ১০ মিনিট (CDN লিঙ্ক সাধারণত কয়েক ঘণ্টা চলে)
+STREAM_CHUNK = 256 * 1024    # একসাথে কত বাইট ইউজারের কাছে পাঠানো হবে
 
 HAS_FFMPEG = shutil.which("ffmpeg") is not None
 
@@ -258,6 +270,132 @@ def build_attempts(url, selector):
     return attempts
 
 
+# ============================================================
+# স্ট্রিমিং সাপোর্ট — সার্ভারে কোনো ফাইল সেভ ছাড়াই ইউজারের কাছে ভিডিও
+# ============================================================
+def _cache_put(key, data):
+    """resolve করা লিঙ্ক cache-এ রাখে (১০ মিনিট)।"""
+    if len(MEDIA_CACHE) > 100:
+        cutoff = time.time() - MEDIA_CACHE_TTL
+        for old in [k for k, v in MEDIA_CACHE.items() if v["ts"] < cutoff]:
+            MEDIA_CACHE.pop(old, None)
+    MEDIA_CACHE[key] = {"ts": time.time(), "data": data}
+
+
+def resolve_stream(url, selector):
+    """yt-dlp দিয়ে সরাসরি স্ট্রিম লিঙ্ক বের করে — ডাউনলোড কিছু হয় না।
+    যদি কোয়ালিটির জন্য আলাদা ভিডিও+অডিও লাগে → mode="merge" (ffmpeg দিয়ে লাইভ জোড়া)
+    না হলে একটি সরাসরি লিঙ্ক → mode="single"।
+    """
+    key = hashlib.sha1(f"{url}|{selector}".encode("utf-8")).hexdigest()
+    hit = MEDIA_CACHE.get(key)
+    if hit and time.time() - hit["ts"] < MEDIA_CACHE_TTL:
+        return hit["data"]
+
+    last_error = None
+    for client, fmt in build_attempts(url, selector):
+        opts = {**base_opts(), "skip_download": True, "format": fmt}
+        if client:
+            opts["extractor_args"] = {"youtube": {"player_client": client}}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+
+            if info.get("entries"):
+                info = next((e for e in info["entries"] if e), None)
+            if not info:
+                raise RuntimeError("কোনো ভিডিও পাওয়া যায়নি")
+
+            requested = info.get("requested_formats") or []
+            if len(requested) >= 2 and requested[0].get("url") and requested[1].get("url"):
+                v_size = requested[0].get("filesize") or requested[0].get("filesize_approx") or 0
+                a_size = requested[1].get("filesize") or requested[1].get("filesize_approx") or 0
+                data = {
+                    "mode": "merge",
+                    "video_url": requested[0]["url"],
+                    "audio_url": requested[1]["url"],
+                    "video_headers": requested[0].get("http_headers") or {},
+                    "audio_headers": requested[1].get("http_headers") or {},
+                    "ext": "mp4",
+                    "total": (v_size + a_size) if (v_size and a_size) else 0,
+                }
+            elif info.get("url"):
+                size = info.get("filesize") or info.get("filesize_approx") or 0
+                data = {
+                    "mode": "single",
+                    "media_url": info["url"],
+                    "headers": info.get("http_headers") or {},
+                    "ext": info.get("ext") or "mp4",
+                    "total": size,
+                }
+            else:
+                raise RuntimeError("স্ট্রিম লিঙ্ক পাওয়া যায়নি")
+
+            _cache_put(key, data)
+            return data
+        except Exception as exc:
+            last_error = exc
+            print(f"[Resolve] client={client} format={fmt[:30]}… -> {clean_err(exc)}")
+
+    raise last_error or RuntimeError("স্ট্রিম লিঙ্ক তৈরি করা যায়নি")
+
+
+def open_ffmpeg_stream(inputs, maps):
+    """ffmpeg দিয়ে সোর্স থেকে লাইভে ভিডিও+অডিও জোড়া লাগিয়ে stdout এ পাঠায়।
+    সার্ভারে কোনো ফাইল সেভ হয় না — পুরোটাই পাইপে স্ট্রিম হয়।
+    inputs: [(url, headers_dict), ...]
+    maps:   ["0:v:0", "1:a:0"] বা None (একটি সোর্স হলে)
+    """
+    if not HAS_FFMPEG:
+        raise RuntimeError("এই কোয়ালিটি স্ট্রিম করতে ffmpeg লাগবে")
+
+    def hdr_lines(h):
+        return "".join(f"{k}: {v}\r\n" for k, v in (h or {}).items())
+
+    cmd = [shutil.which("ffmpeg") or "ffmpeg",
+           "-y", "-hide_banner", "-loglevel", "error", "-nostdin"]
+    for media_url, headers in inputs:
+        if headers:
+            cmd += ["-headers", hdr_lines(headers)]
+        cmd += ["-i", media_url]
+    if maps:
+        for m in maps:
+            cmd += ["-map", m]
+    # পাইপে লেখার জন্য fragmented MP4 — ব্রাউজার সরাসরি প্লে করতে পারে
+    cmd += ["-c", "copy",
+            "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
+            "-f", "mp4", "pipe:1"]
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def _job_set(job_id, **fields):
+    """stream চলাকালীন প্রগ্রেস আপডেট করে (thread-safe)।"""
+    if not job_id:
+        return
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if job:
+            job.update(fields)
+
+
+def _job_fail(job_id, err):
+    """বন্ধ হলে বা এরর হলে জবটি error দেখায় (done হলে আর ছুঁয় না)।"""
+    if not job_id:
+        return
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if job and job["status"] != "done":
+            job["status"], job["error"] = "error", err
+
+
+def prune_jobs():
+    """১ ঘণ্টা আগের stream জব মুছে ফেলে (JOBS বড় হয়ে যাওয়া ঠেকায়)।"""
+    now = time.time()
+    with JOBS_LOCK:
+        for old in [k for k, v in JOBS.items() if now - v.get("ts", now) > FILE_TTL]:
+            del JOBS[old]
+
+
 def run_job(job_id, url, selector):
     """একটি ডাউনলোড জব চালায় এবং প্রগ্রেস আপডেট করে।"""
     with JOBS_LOCK:
@@ -367,6 +505,8 @@ def status(job_id):
         status=job["status"],
         percent=job["percent"],
         error=job.get("error"),
+        bytes=job.get("bytes", 0),
+        total=job.get("total", 0),
     )
 
 
@@ -386,6 +526,237 @@ def get_file(job_id):
     ext = os.path.splitext(job["file"])[1]
     download_name = safe_name(job["name"]) + ext
     return send_file(job["file"], as_attachment=True, download_name=download_name)
+
+
+# ============================================================
+# ৪. স্ট্রিমিং প্রক্সি — সার্ভারে কোনো ফাইল সেভ হয় না,
+#    সোর্স থেকে সরাসরি ইউজারের ব্রাউজারে যায়। আসল CDN URL
+#    কখনো ব্রাউজারে যায় না — সবকিছু এখান দিয়ে প্রক্সি হয়।
+# ============================================================
+def _stream_error(msg, code=500):
+    """SEE বাটনের নতুন ট্যাবে পাঠযোগ্য ছোট এরর পেজ দেখায়।"""
+    safe = html.escape(str(msg))
+    page = f"""<!doctype html><html lang="bn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>ত্রুটি</title></head>
+<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0e0e12;color:#e4e4e7;font-family:system-ui,sans-serif;text-align:center">
+<div style="padding:24px;max-width:440px">
+<h1 style="font-size:1.05rem;font-weight:600">⚠️ {safe}</h1>
+<p style="color:#71717a;font-size:.85rem">আবার চেষ্টা করুন অথবা অন্য কোয়ালিটি বেছে নিন।</p>
+<a href="/" style="color:#818cf8">← হোমে ফিরুন</a>
+</div></body></html>"""
+    return page, code
+
+
+def _attachment_header(name, ext):
+    """Content-Disposition — বাংলা নাম থাকলে UTF-8 ফরম্যাটে (RFC 5987)।"""
+    fname = f"{safe_name(os.path.splitext(name)[0])}.{ext}"
+    ascii_name = fname.encode("ascii", "ignore").decode() or ""
+    # পুরো নাম বাংলা/ইউনিকোড হলে ASCII ফলব্যাক ফাঁকা হয়ে যায় → "video" বসাই
+    if not os.path.splitext(ascii_name)[0].strip("._-"):
+        ascii_name = f"video.{ext}"
+    quoted = urllib.parse.quote(fname)
+    return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quoted}'
+
+
+@app.get("/api/resolve")
+def resolve():
+    """ডাউনলোড শুরুর আগে স্ট্রিম লিঙ্ক যাচাই করে + cache গরম করে।"""
+    url = (request.args.get("u") or "").strip()
+    selector = request.args.get("sel") or "best"
+    if not url or not re.match(r"^https?://", url, re.I):
+        return jsonify(error="সঠিক লিংক দিন"), 400
+    try:
+        data = resolve_stream(url, selector)
+        return jsonify(ok=True, mode=data["mode"])
+    except Exception as exc:
+        print("[Resolve Error]", exc)
+        return jsonify(error=clean_err(exc)), 500
+
+
+@app.get("/api/stream")
+def stream_media():
+    """মূল স্ট্রিমিং এন্ডপয়েন্ট।
+    mode=dl  → ব্রাউজারের Downloads ফোল্ডারে (attachment)
+    mode=see → নতুন ট্যাবে ভিডিও প্লে (inline, target=_blank দিয়ে)
+    ইউজার শুধু আমাদের সার্ভারের লিঙ্ক দেখে, আসল সোর্স URL নয়।
+    """
+    url = (request.args.get("u") or "").strip()
+    selector = request.args.get("sel") or "best"
+    mode = "see" if request.args.get("mode") == "see" else "dl"
+    name = request.args.get("n") or "video.mp4"
+    job_id = re.sub(r"[^A-Za-z0-9_-]", "", request.args.get("job") or "")[:40] or None
+
+    if not url or not re.match(r"^https?://", url, re.I):
+        return _stream_error("সঠিক লিংক দিন", 400)
+
+    if job_id:
+        prune_jobs()
+        with JOBS_LOCK:
+            JOBS[job_id] = {
+                "status": "streaming", "percent": 0, "bytes": 0, "total": 0,
+                "name": name, "ts": time.time(),
+            }
+
+    try:
+        data = resolve_stream(url, selector)
+    except Exception as exc:
+        print("[Stream Error]", exc)
+        _job_fail(job_id, clean_err(exc))
+        return _stream_error(clean_err(exc), 502)
+
+    if data["mode"] == "merge":
+        # আলাদা ভিডিও+অডিও → ffmpeg দিয়ে লাইভে জোড়া, সার্ভারে কিছু সেভ হয় না
+        return _serve_ffmpeg(
+            [(data["video_url"], data["video_headers"]),
+             (data["audio_url"], data["audio_headers"])],
+            ["0:v:0", "1:a:0"], "video/mp4", mode, name, job_id, data.get("total") or 0,
+        )
+
+    media_url = data["media_url"]
+    if re.search(r"\.(m3u8|mpd)(\?|$)", media_url, re.I):
+        # HLS/DASH ম্যানিফেস্ট → ffmpeg দিয়ে লাইভ remux (কোনো ফাইল সেভ হয় না)
+        return _serve_ffmpeg(
+            [(media_url, data.get("headers"))], None, "video/mp4",
+            mode, name, job_id, data.get("total") or 0,
+        )
+    return _serve_single(data, mode, name, job_id)
+
+
+def _serve_single(data, mode, name, job_id):
+    """একটি সরাসরি লিঙ্ক হলে বাইট বাইট প্রক্সি করে পাঠায় (Range সমর্থিত → SEEতে স্ক্রাব চলে)।"""
+    upstream_headers = dict(data.get("headers") or {})
+    client_range = request.headers.get("Range")
+    if client_range:
+        upstream_headers["Range"] = client_range
+
+    req = urllib.request.Request(data["media_url"], headers=upstream_headers)
+    try:
+        upstream = urllib.request.urlopen(req, timeout=60)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 416:
+            return _stream_error("এই রেঞ্জে ভিডিও পাওয়া যায়নি", 416)
+        return _stream_error(f"সোর্স থেকে ভিডিও আনা যায়নি (HTTP {exc.code})", 502)
+    except Exception as exc:
+        return _stream_error(clean_err(exc), 502)
+
+    status = getattr(upstream, "status", 200) or 200
+    out = {
+        "Content-Type": upstream.headers.get("Content-Type") or "video/mp4",
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+    }
+    for header in ("Content-Length", "Content-Range"):
+        value = upstream.headers.get(header)
+        if value:
+            out[header] = value
+    if mode != "see":
+        out["Content-Disposition"] = _attachment_header(name, data.get("ext") or "mp4")
+
+    total = int(out.get("Content-Length") or 0)
+    _job_set(job_id, total=total)
+
+    if request.method == "HEAD":
+        upstream.close()
+        return Response(status=status, headers=out)
+
+    def generate():
+        done = 0
+        try:
+            while True:
+                chunk = upstream.read(STREAM_CHUNK)
+                if not chunk:
+                    break
+                done += len(chunk)
+                if total:
+                    _job_set(job_id, bytes=done, percent=min(99, int(done * 100 / total)))
+                else:
+                    _job_set(job_id, bytes=done)
+                yield chunk
+            _job_set(job_id, status="done", percent=100, bytes=done)
+        except GeneratorExit:
+            _job_fail(job_id, "সংযোগ বিচ্ছিন্ন হয়েছে")
+            raise
+        except Exception as exc:
+            _job_fail(job_id, clean_err(exc))
+            raise
+        finally:
+            upstream.close()
+
+    return Response(generate(), status=status, headers=out)
+
+
+def _serve_ffmpeg(inputs, maps, mime, mode, name, job_id, total):
+    """ffmpeg পাইপ থেকে স্ট্রিম (merge / HLS) — কোনো টেম্প ফাইল লাগে না।"""
+    try:
+        proc = open_ffmpeg_stream(inputs, maps)
+    except Exception as exc:
+        _job_fail(job_id, clean_err(exc))
+        return _stream_error(clean_err(exc), 500)
+
+    # stderr বাক না পড়ে যাওয়ার জন্য আলাদা থ্রেডে পড়তে থাকে
+    err_lines = []
+
+    def _drain():
+        try:
+            for line in iter(proc.stderr.readline, b""):
+                err_lines.append(line)
+        except OSError:
+            pass
+
+    threading.Thread(target=_drain, daemon=True).start()
+
+    out = {"Content-Type": mime or "video/mp4", "Cache-Control": "no-store"}
+    if mode != "see":
+        out["Content-Disposition"] = _attachment_header(name, "mp4")
+
+    if request.method == "HEAD":
+        proc.kill()
+        return Response(status=200, headers=out)
+
+    def generate():
+        done = 0
+        try:
+            while True:
+                chunk = proc.stdout.read(STREAM_CHUNK)
+                if not chunk:
+                    break
+                done += len(chunk)
+                if total:
+                    _job_set(job_id, bytes=done, percent=min(99, int(done * 100 / total)))
+                else:
+                    _job_set(job_id, bytes=done)
+                yield chunk
+            proc.stdout.close()
+            try:
+                rc = proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                rc = -1
+            if rc != 0:
+                detail = b"".join(err_lines).decode("utf-8", "replace").strip()
+                raise RuntimeError(detail[-300:] or f"স্ট্রিম ব্যর্থ হয়েছে (ffmpeg {rc})")
+            _job_set(job_id, status="done", percent=100, bytes=done)
+        except GeneratorExit:
+            _kill_proc(proc)
+            _job_fail(job_id, "সংযোগ বিচ্ছিন্ন হয়েছে")
+            raise
+        except Exception as exc:
+            _kill_proc(proc)
+            _job_fail(job_id, clean_err(exc))
+            raise
+        finally:
+            _kill_proc(proc)
+
+    return Response(generate(), status=200, headers=out)
+
+
+def _kill_proc(proc):
+    try:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 # ============================================================
