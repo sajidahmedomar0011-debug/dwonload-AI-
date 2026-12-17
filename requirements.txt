@@ -1,5 +1,6 @@
 flask>=3.0
-yt-dlp[default]
+# YouTube bot-check এড়াতে git master (PyPI ছাড়াও নতুন client/bypass এখানে আগে আসে)
+yt-dlp[default] @ git+https://github.com/yt-dlp/yt-dlp.git
 
 # প্রোডাকশন সার্ভার (hosting-এর জন্য) — লোকাল run.bat-তে লাগবে না
 gunicorn>=21.0

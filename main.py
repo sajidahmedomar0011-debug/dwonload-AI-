@@ -199,7 +199,7 @@ def fetch_video():
                 break
             except Exception as exc:
                 last_err = exc
-                print(f"[Fetch] client={client} -> {clean_err(exc)}")
+                print(f"[Fetch] client={client} -> {clean_err(exc)}", flush=True)
         if info is None:
             return jsonify(error=clean_err(last_err) if last_err else "লিঙ্ক পড়া যায়নি"), 502
 
