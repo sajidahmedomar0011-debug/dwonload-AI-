@@ -680,7 +680,12 @@ def stream_media():
         )
 
     if data["mode"] == "merge":
-        # আলাদা ভিডিও+অডিও → ffmpeg দিয়ে লাইভে জোড়া, সার্ভারে কিছু সেভ হয় না
+        # আলাদা ভিডিও+অডিও লাগে (1080p+) —
+        #  ডাউনলোড: yt-dlp দিয়ে সার্ভারে জোড়া করে ফাইল পাঠানো। রেন্ডার ফ্রি প্ল্যানে
+        #  ffmpeg লাইভ-স্ট্রিম মার্জ যখন ব্যর্থ হয়, এ পথ সবসময় নির্ভরযোগ্যভাবে কাজ করে।
+        if mode != "see":
+            return _download_and_send(url, selector, name, job_id)
+        # SEE (নতুন ট্যাবে প্লে): ffmpeg দিয়ে লাইভ স্ট্রিম — সার্ভারে কিছু সেভ হয় না
         return _serve_ffmpeg(
             [(data["video_url"], data["video_headers"]),
              (data["audio_url"], data["audio_headers"])],
@@ -832,6 +837,99 @@ def _kill_proc(proc):
             proc.wait(timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         pass
+
+
+def _download_and_send(url, selector, name, job_id):
+    """মার্জ কোয়ালিটির ডাউনলোড (ভিডিও+অডিও আলাদা) — yt-dlp দিয়ে সার্ভারে জোড়া
+    করে ফাইলটি ব্রাউজারে পাঠায়। ffmpeg লাইভ-স্ট্রিম মার্জ রেন্ডারে ব্যর্থ হলেও
+    এ পথ নির্ভরযোগ্যভাবে কাজ করে (yt-dlp নিজেই URL/হেডার সামলায়)।
+    প্রগ্রেস JOBS-এ যায় → ফ্রন্টএন্ড শতাংশ/স্পিড দেখায়।
+    ফাইল পাঠানো শেষ হলেই মুছে যায় — সার্ভারে কিছু থাকে না (TTL ক্লিনআপ সুরক্ষা)।
+    """
+    if not ensure_dl_dir():
+        return _stream_error("downloads ফোল্ডার তৈরি করা যায়নি", 500)
+
+    token = job_id or uuid.uuid4().hex[:16]
+    parts = {}
+
+    def hook(d):
+        if d.get("status") != "downloading":
+            return
+        parts[d.get("filename")] = (
+            d.get("downloaded_bytes") or 0,
+            d.get("total_bytes") or d.get("total_bytes_estimate") or 0,
+        )
+        done = sum(v[0] for v in parts.values())
+        total = sum(v[1] for v in parts.values())
+        _job_set(job_id, bytes=done, total=total,
+                 percent=min(98, int(done * 100 / total)) if total else 0)
+
+    opts = {
+        **base_opts(),
+        "format": selector,
+        "outtmpl": os.path.join(DL_DIR, f"{token}.%(ext)s"),
+        "progress_hooks": [hook],
+        "merge_output_format": "mp4",
+    }
+
+    last_error = None
+    for client, fmt in build_attempts(url, selector):
+        attempt = {**opts, "format": fmt}
+        if client:
+            attempt["extractor_args"] = {"youtube": {"player_client": client}}
+        parts.clear()
+        try:
+            with yt_dlp.YoutubeDL(attempt) as ydl:
+                ydl.download([url])
+            last_error = None
+            break
+        except Exception as exc:
+            last_error = exc
+            print(f"[MergeDL] client={client} format={fmt[:30]}… -> {clean_err(exc)}")
+
+    if last_error:
+        _job_fail(job_id, clean_err(last_error))
+        return _stream_error(clean_err(last_error), 502)
+
+    try:
+        files = [f for f in os.listdir(DL_DIR)
+                 if f.startswith(token + ".") and not f.endswith((".part", ".ytdl"))]
+    except OSError:
+        files = []
+    if not files:
+        _job_fail(job_id, "ফাইল তৈরি হয়নি")
+        return _stream_error("ফাইল তৈরি হয়নি", 502)
+
+    path = os.path.join(DL_DIR, max(files, key=lambda f: os.path.getsize(os.path.join(DL_DIR, f))))
+    size = os.path.getsize(path)
+    _job_set(job_id, bytes=size, total=size, percent=99)
+
+    headers = {
+        "Content-Type": "video/mp4",
+        "Content-Length": str(size),
+        "Cache-Control": "no-store",
+        "Content-Disposition": _attachment_header(name, "mp4"),
+    }
+
+    def generate():
+        try:
+            with open(path, "rb") as fh:
+                while True:
+                    chunk = fh.read(STREAM_CHUNK)
+                    if not chunk:
+                        break
+                    yield chunk
+            _job_set(job_id, status="done", percent=100, bytes=size)
+        except GeneratorExit:
+            _job_fail(job_id, "সংযোগ বিচ্ছিন্ন হয়েছে")
+            raise
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    return Response(generate(), status=200, headers=headers)
 
 
 # ============================================================

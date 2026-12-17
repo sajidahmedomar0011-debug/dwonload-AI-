@@ -8,6 +8,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -39,7 +43,7 @@ import java.util.regex.Pattern;
  * DownloadManager দিয়ে সরাসরি ফোনের Downloads ফোল্ডারে সেভ করে।
  * সার্ভার ঠিকানা প্রথমবার/এরর হলে ইউজার নিজে বসাতে পারে (সেভ থাকে)।
  */
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements SensorEventListener {
 
     private static final String PREFS = "pd_prefs";
     private static final String KEY_URL = "server_url";
@@ -49,6 +53,12 @@ public class MainActivity extends Activity {
     private WebView web;
     private ProgressBar progress;
     private String serverUrl;
+
+    // জাইরো — ফোন নাড়ালে ওয়েবসাইটের কার্ডও নাড়ানোর জন্য (JS-এ __gyro ব্রিজ)
+    private SensorManager sensorManager;
+    private Sensor accelSensor;
+    private float gx, gy, gz;
+    private long lastGyroPush;
 
     // স্টোরেজ পারমিশন অপেক্ষায় থাকা ডাউনলোড
     private String pendUrl, pendUa, pendDisp, pendMime;
@@ -267,6 +277,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (sensorManager != null) sensorManager.unregisterListener(this);
         if (web != null) web.onPause();
         super.onPause();
     }
@@ -275,7 +286,40 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (web != null) web.onResume();
+        // অ্যাকসেলারোমিটার চালু — ফোন নাড়ালে JS-এ ঝোঁক পাঠানো হয়
+        sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
+        accelSensor = sensorManager != null
+                ? sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) : null;
+        if (accelSensor != null) {
+            sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
+        }
     }
+
+    /** ফোনের ঝোঁক → window.__gyro(beta, gamma) — পেজের কার্ড ঘুরে ওঠে */
+    @Override
+    public void onSensorChanged(SensorEvent event) {
+        if (event.sensor.getType() != Sensor.TYPE_ACCELEROMETER || web == null) return;
+        float a = 0.12f; // হাতের কাঁপা কমানোর স্মুথ ফিল্টার
+        gx += a * (event.values[0] - gx);
+        gy += a * (event.values[1] - gy);
+        gz += a * (event.values[2] - gz);
+        long now = System.currentTimeMillis();
+        if (now - lastGyroPush < 50) return; // সেকেন্ডে ২০ বার — CPU বাঁচে, ল্যাগ হয় না
+        lastGyroPush = now;
+        final double beta = Math.toDegrees(Math.atan2(-gy, Math.sqrt(gx * gx + gz * gz)));
+        final double gamma = Math.toDegrees(Math.atan2(gx, Math.sqrt(gy * gy + gz * gz)));
+        runOnUiThread(() -> {
+            try {
+                if (web != null) {
+                    web.evaluateJavascript(
+                            "window.__gyro&&window.__gyro(" + beta + "," + gamma + ")", null);
+                }
+            } catch (Exception ignored) { }
+        });
+    }
+
+    @Override
+    public void onAccuracyChanged(Sensor sensor, int accuracy) { }
 
     @Override
     protected void onDestroy() {

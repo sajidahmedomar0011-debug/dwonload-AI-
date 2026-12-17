@@ -2,7 +2,11 @@
 <html lang="bn">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <script>
+    // অ্যাপ মোড (Android WebView) শনাক্ত — ল্যাগ কমানো ও gyro-র জন্য
+    if (/; wv\)/.test(navigator.userAgent)) document.documentElement.classList.add('app-mode');
+  </script>
   <title>BLACK — Direct Extractor</title>
 
   <!-- ===== PWA ===== -->
@@ -50,6 +54,9 @@
       background-color: var(--bg-black);
       color: var(--accent-white);
       min-height: 100vh;
+      min-height: 100dvh;
+      overflow-x: hidden;
+      max-width: 100vw;
       display: flex;
       justify-content: center;
       align-items: center;
@@ -665,6 +672,12 @@
     /* ===== নতুন ভিজ্যুয়াল: পারটিকেল, স্কেলেটন, কার্সর, মাইক্রো-অ্যানিমেশন ===== */
     #fxCanvas{position:fixed;inset:0;pointer-events:none;z-index:0}
 
+    /* ===== অ্যাপ মোড (WebView) — ল্যাগ কমানো =====
+       পারটিকেল অ্যানিমেশন ও গ্লাস ব্লার সবচেয়ে বেশি CPU/GPU খেয়ে ফেলে,
+       তাই অ্যাপে সেগুলো বন্ধ — ওয়েবে আগের মতো সুন্দর থাকবে */
+    html.app-mode #fxCanvas{display:none}
+    html.app-mode *{backdrop-filter:none !important;-webkit-backdrop-filter:none !important}
+
     .skel-box{display:none;margin-top:24px}
     .skel-box.show{display:block;animation:riseIn .3s ease}
     .skel{position:relative;overflow:hidden;background:rgba(255,255,255,.05);border-radius:12px}
@@ -1216,6 +1229,7 @@
       const cv = document.getElementById('fxCanvas');
       if (!cv || !cv.getContext) return;
       if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      if (document.documentElement.classList.contains('app-mode')) return; // অ্যাপে ল্যাগ কমানো
       const ctx = cv.getContext('2d');
       let w = 0, h = 0, pts = [], raf = 0, running = true;
 
@@ -1533,6 +1547,35 @@
         document.addEventListener('mouseleave', () => {
           wrapper.style.transform = 'rotateX(0deg) rotateY(0deg)';
           wrapper.style.transition = 'transform 0.6s cubic-bezier(0.23, 1, 0.32, 1)';
+        });
+      }
+
+      // --- GYRO: ফোন নাড়ালে কার্ডও নাড়বে (স্পর্শযোগ্য ডিভাইসে) ---
+      if (wrapper && isTouch) {
+        let raf = 0, beta = 60, gamma = 0;
+        const apply = () => {
+          raf = 0;
+          const x = Math.max(-1, Math.min(1, gamma / 40));          // বাঁ ↔ ডান
+          const y = Math.max(-1, Math.min(1, (beta - 60) / 45));    // সামনে ↔ পিছনে
+          wrapper.style.transition = 'transform 0.12s ease-out';
+          wrapper.style.transform =
+            `rotateX(${(-y * 7).toFixed(2)}deg) rotateY(${(x * 7).toFixed(2)}deg) translateZ(0px)`;
+        };
+        // অ্যাপ (WebView) সেন্সর ব্রিজ এখানে ঢোকায় — ব্রাউজারে deviceorientation
+        window.__gyro = (b, g) => {
+          if (b == null || g == null) return;
+          beta = b; gamma = g;
+          if (!raf) raf = requestAnimationFrame(apply);
+        };
+        window.addEventListener('deviceorientation', e => {
+          if (typeof e.beta === 'number') window.__gyro(e.beta, e.gamma);
+        });
+        document.addEventListener('click', function ask() {   // iOS: প্রথম ট্যাপে পারমিশন
+          try {
+            if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission)
+              DeviceOrientationEvent.requestPermission().catch(() => {});
+          } catch (e) {}
+          document.removeEventListener('click', ask);
         });
       }
     })();
