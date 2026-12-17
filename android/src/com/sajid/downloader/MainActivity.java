@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
 
     private static final String PREFS = "pd_prefs";
     private static final String KEY_URL = "server_url";
-    private static final String DEFAULT_URL = "https://personal-downloader.onrender.com";
+    private static final String DEFAULT_URL = "https://dwonload-ai.onrender.com";
     private static final int PERM_STORAGE = 1001;
 
     private WebView web;

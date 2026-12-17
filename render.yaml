@@ -2,7 +2,7 @@
 # কোড push করার পর Render Dashboard → New → Blueprint এ এই repo সিলেক্ট করলেই চলবে।
 services:
   - type: web
-    name: personal-downloader
+    name: dwonload-ai
     runtime: python
     plan: free
     # বিল্ড: ডিপেন্ডেন্সি ইনস্টল + ffmpeg (HD ভিডিও জোড়া লাগানোর জন্য) + Node.js 20 LTS (YouTube JS চ্যালেঞ্জের জন্য)
