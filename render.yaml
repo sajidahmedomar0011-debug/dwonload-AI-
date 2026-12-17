@@ -1,0 +1,24 @@
+# Render.com blueprint — GitHub থেকে সরাসরি deploy করতে এটা ব্যবহার হবে।
+# কোড push করার পর Render Dashboard → New → Blueprint এ এই repo সিলেক্ট করলেই চলবে।
+services:
+  - type: web
+    name: personal-downloader
+    runtime: python
+    plan: free
+    # বিল্ড: ডিপেন্ডেন্সি ইনস্টল + ffmpeg (HD ভিডিও জোড়া লাগানোর জন্য) + Node.js 20 LTS (YouTube JS চ্যালেঞ্জের জন্য)
+    # Ubuntu 22.04-র apt nodejs = v12 (পুরনো), yt-dlp-এর জন্য 18+ লাগে → অফিসিয়াল বাইনারি থেকে Node 20 ইনস্টল করছি
+    buildCommand: >
+      pip install -r requirements.txt &&
+      (command -v ffmpeg >/dev/null || (apt-get update && apt-get install -y ffmpeg)) &&
+      (command -v node >/dev/null || (
+        apt-get update && apt-get install -y curl ca-certificates gnupg &&
+        curl -fsSL https://deb.nodesource.com/setup_20.x | bash - &&
+        apt-get install -y nodejs
+      ))
+    # রান: single worker যেন JOBS ডিকশনারি সব থ্রেডে শেয়ার করা যায়
+    startCommand: gunicorn main:app --workers 1 --threads 8 --bind 0.0.0.0:$PORT --timeout 300
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.0
+      - key: PYTHONUTF8
+        value: "1"

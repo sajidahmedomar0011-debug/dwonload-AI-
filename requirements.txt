@@ -1,0 +1,5 @@
+flask>=3.0
+yt-dlp[default]
+
+# প্রোডাকশন সার্ভার (hosting-এর জন্য) — লোকাল run.bat-তে লাগবে না
+gunicorn>=21.0
