@@ -5,6 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>BLACK — Direct Extractor</title>
 
+  <!-- ===== PWA ===== -->
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#000000" id="themeColor">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Downloader">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="icon" type="image/png" href="/icon-192.png">
+
   <!-- Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -652,11 +662,122 @@
     .drop-overlay.show{display:flex}
     .drop-inner{border:2px dashed rgba(255,255,255,.45);border-radius:24px;padding:40px 54px;font-size:1rem;font-weight:700;color:#fff;background:rgba(255,255,255,.05);animation:pulse 1.4s ease-in-out infinite;text-align:center}
 
+    /* ===== নতুন ভিজ্যুয়াল: পারটিকেল, স্কেলেটন, কার্সর, মাইক্রো-অ্যানিমেশন ===== */
+    #fxCanvas{position:fixed;inset:0;pointer-events:none;z-index:0}
+
+    .skel-box{display:none;margin-top:24px}
+    .skel-box.show{display:block;animation:riseIn .3s ease}
+    .skel{position:relative;overflow:hidden;background:rgba(255,255,255,.05);border-radius:12px}
+    .skel::after{content:'';position:absolute;inset:0;background:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.1) 50%,transparent 70%);transform:translateX(-100%);animation:shimmer 1.3s infinite}
+    @keyframes shimmer{to{transform:translateX(100%)}}
+    .skel-thumb{height:200px;border-radius:14px}
+    .skel-line{height:14px;margin-top:12px}
+    .skel-line.w80{width:80%}
+    .skel-line.w55{width:55%;margin-top:10px}
+    .skel-row{height:54px;margin-top:12px;border-radius:14px}
+
+    body.busy,body.busy *{cursor:progress !important}
+
+    .tool-btn:active{transform:scale(.93)}
+    .list-tab:active,.btn-paste:active,.btn-see:active,.btn-copy:active{transform:scale(.95)}
+    .btn-star:active{transform:scale(.8)}
+    .input-group:focus-within{box-shadow:0 8px 30px rgba(0,0,0,.7),0 0 0 3px var(--glow-color)}
+    .ss-item{transition:color .2s ease}
+    .ss-item:hover{color:#d4d4d8}
+    .thumb.loading{animation:thumbPulse 1.4s ease-in-out infinite}
+    @keyframes thumbPulse{0%,100%{opacity:.55}50%{opacity:1}}
+    .quality-badge{transition:transform .2s ease}
+    .download-row:hover .quality-badge{transform:scale(1.06) translateX(2px)}
+    .header .title:hover{filter:brightness(1.25)}
+    .btn-main:hover{letter-spacing:1.2px}
+    .qr-box{transition:transform .3s cubic-bezier(.16,1,.3,1)}
+    .qr-box:hover{transform:scale(1.04) rotate(1deg)}
+
+    /* ===== LIGHT THEME (ডার্ক/লাইট মোড) ===== */
+    [data-theme="light"]{
+      --bg-black:#f2f2f4;
+      --card-bg:rgba(255,255,255,.96);
+      --card-border:rgba(0,0,0,.1);
+      --input-bg:rgba(245,245,247,.98);
+      --accent-white:#18181b;
+      --text-muted:#52525b;
+      --glow-color:rgba(0,0,0,.09);
+    }
+    [data-theme="light"] body{background-image:radial-gradient(circle at 30% 30%,rgba(0,0,0,.035) 0%,transparent 60%),radial-gradient(circle at 70% 80%,rgba(0,0,0,.025) 0%,transparent 60%)}
+    [data-theme="light"] .app-card{box-shadow:0 25px 70px rgba(0,0,0,.15),0 0 40px rgba(0,0,0,.04)}
+    [data-theme="light"] .app-card:hover{border-color:rgba(0,0,0,.2);box-shadow:0 30px 90px rgba(0,0,0,.2)}
+    [data-theme="light"] .badge{background:rgba(0,0,0,.05);border-color:rgba(0,0,0,.12);color:#52525b}
+    [data-theme="light"] .badge::before{background:#18181b}
+    [data-theme="light"] .title{background:linear-gradient(110deg,#a1a1aa 20%,#18181b 45%,#18181b 55%,#a1a1aa 80%);background-size:250% 100%;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;text-shadow:none}
+    [data-theme="light"] .input-group{box-shadow:0 8px 24px rgba(0,0,0,.08)}
+    [data-theme="light"] .input-group:focus-within{box-shadow:0 8px 24px rgba(0,0,0,.12),0 0 0 3px var(--glow-color)}
+    [data-theme="light"] .btn-paste{background:rgba(0,0,0,.05);border-color:rgba(0,0,0,.12)}
+    [data-theme="light"] .btn-paste:hover{background:rgba(0,0,0,.1);border-color:rgba(0,0,0,.22)}
+    [data-theme="light"] .btn-main{background:#18181b;color:#ffffff;box-shadow:0 10px 30px rgba(0,0,0,.2)}
+    [data-theme="light"] .btn-main:hover{background:#27272a;box-shadow:0 16px 40px rgba(0,0,0,.25)}
+    [data-theme="light"] .btn-main::after{background:linear-gradient(100deg,transparent,rgba(255,255,255,.18),transparent)}
+    [data-theme="light"] .spinner{border-color:rgba(0,0,0,.12);border-top-color:#18181b}
+    [data-theme="light"] #result{background:rgba(255,255,255,.94);box-shadow:0 15px 40px rgba(0,0,0,.1)}
+    [data-theme="light"] .thumb{box-shadow:0 10px 26px rgba(0,0,0,.16)}
+    [data-theme="light"] .video-title{color:#27272a}
+    [data-theme="light"] .download-row{background:rgba(0,0,0,.03);border-color:rgba(0,0,0,.07)}
+    [data-theme="light"] .download-row:hover{background:rgba(0,0,0,.06);border-color:rgba(0,0,0,.2)}
+    [data-theme="light"] .quality-badge{background:rgba(0,0,0,.08);color:#18181b}
+    [data-theme="light"] .btn-see,[data-theme="light"] .btn-copy{background:rgba(0,0,0,.05);border-color:rgba(0,0,0,.13);color:#18181b}
+    [data-theme="light"] .btn-see:hover,[data-theme="light"] .btn-copy:hover{background:rgba(0,0,0,.11)}
+    [data-theme="light"] .btn-dl{background:#18181b;color:#ffffff}
+    [data-theme="light"] .btn-dl:hover{box-shadow:0 0 18px rgba(0,0,0,.35)}
+    [data-theme="light"] .progress-track{background:rgba(0,0,0,.1)}
+    [data-theme="light"] .progress-info{color:#52525b}
+    [data-theme="light"] .progress-box{border-top-color:rgba(0,0,0,.15)}
+    [data-theme="light"] .progress-fill{box-shadow:0 0 8px var(--acc1)}
+    [data-theme="light"] .dev-credit{background:rgba(255,255,255,.92);border-color:rgba(0,0,0,.14);box-shadow:0 10px 30px rgba(0,0,0,.16)}
+    [data-theme="light"] .dev-credit:hover{background:#ffffff;box-shadow:0 16px 40px rgba(0,0,0,.2)}
+    [data-theme="light"] .dev-credit .icon{background:#18181b;color:#ffffff}
+    [data-theme="light"] .dev-credit .text{color:#3f3f46}
+    [data-theme="light"] .dev-credit .text strong{color:#18181b}
+    [data-theme="light"] .modal-overlay{background:rgba(238,238,241,.78)}
+    [data-theme="light"] .modal-sheet{background:rgba(255,255,255,.99);border-color:rgba(0,0,0,.14);box-shadow:0 -20px 60px rgba(0,0,0,.25)}
+    [data-theme="light"] .drag-handle{background:rgba(0,0,0,.22)}
+    [data-theme="light"] .modal-close-btn{background:rgba(0,0,0,.08);color:#18181b}
+    [data-theme="light"] .modal-close-btn:hover{background:rgba(0,0,0,.17)}
+    [data-theme="light"] .modal-box{background:rgba(0,0,0,.035);border-color:rgba(0,0,0,.08)}
+    [data-theme="light"] .modal-box p{color:#3f3f46}
+    [data-theme="light"] .modal-box p strong{color:#18181b}
+    [data-theme="light"] .social-item{color:#52525b}
+    [data-theme="light"] .social-item span{color:#18181b}
+    [data-theme="light"] .footer-text{border-top-color:rgba(0,0,0,.1)}
+    [data-theme="light"] .tool-btn{background:rgba(0,0,0,.04);border-color:rgba(0,0,0,.1);color:#52525b}
+    [data-theme="light"] .tool-btn:hover{background:rgba(0,0,0,.1);color:#18181b;border-color:rgba(0,0,0,.24)}
+    [data-theme="light"] .tool-btn.active{background:rgba(0,0,0,.15);color:#18181b;border-color:rgba(0,0,0,.32);box-shadow:0 0 12px rgba(0,0,0,.1)}
+    [data-theme="light"] .acc-pop{background:rgba(255,255,255,.99);border-color:rgba(0,0,0,.16);box-shadow:0 18px 40px rgba(0,0,0,.2)}
+    [data-theme="light"] .acc-dot.sel{border-color:#18181b}
+    [data-theme="light"] .list-tab{background:rgba(0,0,0,.04);border-color:rgba(0,0,0,.1);color:#52525b}
+    [data-theme="light"] .list-tab.active{background:rgba(0,0,0,.13);color:#18181b;border-color:rgba(0,0,0,.32)}
+    [data-theme="light"] .list-item{background:rgba(0,0,0,.03);border-color:rgba(0,0,0,.07)}
+    [data-theme="light"] .list-item:hover{background:rgba(0,0,0,.07);border-color:rgba(0,0,0,.2)}
+    [data-theme="light"] .list-item img{background:#e4e4e7}
+    [data-theme="light"] .li-title{color:#27272a}
+    [data-theme="light"] .li-x{color:#a1a1aa}
+    [data-theme="light"] .list-empty{color:#71717a}
+    [data-theme="light"] .qr-caption{color:#18181b}
+    [data-theme="light"] .qr-box{box-shadow:0 12px 34px rgba(0,0,0,.2)}
+    [data-theme="light"] .bg-orb.o1{background:#71717a;opacity:.14}
+    [data-theme="light"] .bg-orb.o2{background:#a1a1aa;opacity:.18}
+    [data-theme="light"] .skel{background:rgba(0,0,0,.06)}
+    [data-theme="light"] .skel::after{background:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.8) 50%,transparent 70%)}
+    [data-theme="light"] .drop-overlay{background:rgba(255,255,255,.82)}
+    [data-theme="light"] .drop-inner{background:rgba(0,0,0,.05);color:#18181b;border-color:rgba(0,0,0,.4)}
+    [data-theme="light"] .toast{background:#18181b;color:#ffffff}
+    [data-theme="light"] .ss-dot{background:#a1a1aa}
+    [data-theme="light"] .btn-star{color:#a1a1aa}
+
     @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important}}
   </style>
 </head>
 <body>
   <div class="bg-orb o1"></div><div class="bg-orb o2"></div>
+  <canvas id="fxCanvas" aria-hidden="true"></canvas>
 
   <!-- ===== 3D CARD WRAPPER ===== -->
   <div class="app-wrapper" id="appWrapper">
@@ -688,11 +809,23 @@
           <button class="tool-btn" onclick="toggleAcc(event)" title="থিমের রঙ বদলান">🎨</button>
           <div class="acc-pop" id="accPop"></div>
         </div>
+        <button class="tool-btn" id="themeBtn" onclick="toggleTheme()" title="ডার্ক / লাইট মোড">🌙</button>
+        <button class="tool-btn" id="installBtn" onclick="installApp()" title="অ্যাপটি ফোন/ডেস্কটপে ইনস্টল করুন">⬇️ ইনস্টল</button>
       </div>
 
       <div class="extract-box" id="extractBox">
         <div class="progress-info"><span id="exText">লিঙ্ক বের করা হচ্ছে...</span><span id="exNum">1%</span></div>
         <div class="progress-track"><div class="progress-fill" id="exFill"></div></div>
+      </div>
+
+      <!-- স্কেলেটন লোডার — ফেচ চলাকালীন শিমার ইফেক্ট -->
+      <div class="skel-box" id="skelBox" aria-hidden="true">
+        <div class="skel skel-thumb"></div>
+        <div class="skel skel-line w80"></div>
+        <div class="skel skel-line w55"></div>
+        <div class="skel skel-row"></div>
+        <div class="skel skel-row"></div>
+        <div class="skel skel-row"></div>
       </div>
 
       <div id="result">
@@ -826,7 +959,7 @@
     // ============================================================
     // নতুন ফিচার: হিস্টরি, পছন্দ, QR, থিম, নোটিফিকেশন, ড্র্যাগ-ড্রপ
     // ============================================================
-    const LS = { hist: 'pd_history', fav: 'pd_favs', acc: 'pd_acc', notify: 'pd_notify' };
+    const LS = { hist: 'pd_history', fav: 'pd_favs', acc: 'pd_acc', notify: 'pd_notify', theme: 'pd_theme' };
 
     function loadArr(k) { try { return JSON.parse(localStorage.getItem(k)) || []; } catch (e) { return []; } }
     function saveArr(k, v) { try { localStorage.setItem(k, JSON.stringify(v.slice(0, 50))); } catch (e) {} }
@@ -1022,6 +1155,124 @@
     applyAcc((() => { try { return +localStorage.getItem(LS.acc) || 0; } catch (e) { return 0; } })());
     updateBell();
 
+    // ============================================================
+    // নতুন ভিজ্যুয়াল + PWA: লাইট/ডার্ক মোড, ইনস্টল, পারটিকেল
+    // ============================================================
+
+    // --- ডার্ক / লাইট মোড ---
+    function applyTheme(t) {
+      document.documentElement.setAttribute('data-theme', t);
+      const meta = document.getElementById('themeColor');
+      if (meta) meta.setAttribute('content', t === 'light' ? '#f2f2f4' : '#000000');
+      const b = document.getElementById('themeBtn');
+      if (b) b.textContent = t === 'light' ? '☀️' : '🌙';
+      try { localStorage.setItem(LS.theme, t); } catch (e) {}
+    }
+    function toggleTheme() {
+      const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+      applyTheme(isLight ? 'dark' : 'light');
+      toast(isLight ? '🌙 ডার্ক মোড চালু' : '☀️ লাইট মোড চালু');
+    }
+    applyTheme((() => { try { return localStorage.getItem(LS.theme) || 'dark'; } catch (e) { return 'dark'; } })());
+
+    // --- PWA: service worker রেজিস্টার ---
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+
+    // --- PWA: ইনস্টল বাটন ---
+    let deferredPrompt = null;
+    const installBtn = document.getElementById('installBtn');
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      installBtn.classList.add('active');
+    });
+    window.addEventListener('appinstalled', () => {
+      deferredPrompt = null;
+      installBtn.style.display = 'none';
+      toast('✅ অ্যাপ ইনস্টল হয়ে গেছে!');
+    });
+    // ইনস্টল করা অবস্থায় বাটন লুকিয়ে দিই
+    if (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone) {
+      installBtn.style.display = 'none';
+    }
+    async function installApp() {
+      if (deferredPrompt) {
+        deferredPrompt.prompt();
+        try {
+          const r = await deferredPrompt.userChoice;
+          if (r && r.outcome === 'accepted') toast('⏳ ইনস্টল শুরু হয়েছে...');
+        } catch (e) {}
+        deferredPrompt = null;
+        installBtn.classList.remove('active');
+      } else {
+        toast('ব্রাউজার মেনু থেকে "Add to Home Screen / Install App" চাপুন');
+      }
+    }
+
+    // --- পারটিকেল ব্যাকগ্রাউন্ড (কম সংখ্যক — পারফরম্যান্স-ফ্রেন্ডলি) ---
+    (function particles() {
+      const cv = document.getElementById('fxCanvas');
+      if (!cv || !cv.getContext) return;
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const ctx = cv.getContext('2d');
+      let w = 0, h = 0, pts = [], raf = 0, running = true;
+
+      function resize() {
+        w = cv.width = window.innerWidth;
+        h = cv.height = window.innerHeight;
+        const n = w < 600 ? 20 : 40;
+        pts = Array.from({ length: n }, () => ({
+          x: Math.random() * w, y: Math.random() * h,
+          vx: (Math.random() - 0.5) * 0.35,
+          vy: (Math.random() - 0.5) * 0.35,
+          r: Math.random() * 1.6 + 0.6
+        }));
+      }
+
+      function tick() {
+        if (!running) return;
+        const light = document.documentElement.getAttribute('data-theme') === 'light';
+        ctx.clearRect(0, 0, w, h);
+        for (const p of pts) {
+          p.x += p.vx; p.y += p.vy;
+          if (p.x < 0 || p.x > w) p.vx *= -1;
+          if (p.y < 0 || p.y > h) p.vy *= -1;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, 6.2832);
+          ctx.fillStyle = light ? 'rgba(0,0,0,.2)' : 'rgba(255,255,255,.28)';
+          ctx.fill();
+        }
+        for (let i = 0; i < pts.length; i++) {
+          for (let j = i + 1; j < pts.length; j++) {
+            const a = pts[i], b = pts[j];
+            const dx = a.x - b.x, dy = a.y - b.y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < 14400) { // 120px
+              const alpha = (0.1 * (1 - Math.sqrt(d2) / 120)).toFixed(3);
+              ctx.beginPath();
+              ctx.moveTo(a.x, a.y);
+              ctx.lineTo(b.x, b.y);
+              ctx.strokeStyle = light ? 'rgba(0,0,0,' + alpha + ')' : 'rgba(255,255,255,' + alpha + ')';
+              ctx.lineWidth = 1;
+              ctx.stroke();
+            }
+          }
+        }
+        raf = requestAnimationFrame(tick);
+      }
+
+      resize();
+      tick();
+      window.addEventListener('resize', resize);
+      // ট্যাব লুকানো থাকলে অ্যানিমেশন বন্ধ (ব্যাটারি/CPU সেভ)
+      document.addEventListener('visibilitychange', () => {
+        running = !document.hidden;
+        if (running) tick(); else cancelAnimationFrame(raf);
+      });
+    })();
+
     // ফাইল সরাসরি ব্রাউজারের ডিফল্ট Downloads ফোল্ডারে সেভ হয়
     // (streaming — সার্ভারে কোনো ফাইল সেভ হয় না)
 
@@ -1040,6 +1291,7 @@
 
       box.style.display = 'block';
       btn.style.pointerEvents = 'none'; btn.style.opacity = '0.6';
+      document.body.classList.add('busy');
       set(1, 'লিঙ্ক যাচাই হচ্ছে...', '…');
 
       try {
@@ -1096,6 +1348,8 @@
         notifyDone(it.name);
       } catch (e) {
         toast('⚠️ ত্রুটি: ' + e.message);
+      } finally {
+        document.body.classList.remove('busy');
       }
 
       setTimeout(() => {
@@ -1167,6 +1421,7 @@
       const resultDiv = document.getElementById('result');
       const titleText = document.getElementById('videoTitle');
       const thumbImg = document.getElementById('thumbImg');
+      const skel = document.getElementById('skelBox');
 
       if (!urlInput) {
         card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
@@ -1175,6 +1430,8 @@
 
       resultDiv.style.display = 'none';
       box.style.display = 'block'; btn.disabled = true;
+      skel.classList.add('show');
+      document.body.classList.add('busy');
       const set = p => {
         fill.style.width = p + '%';
         document.getElementById('exNum').innerText = p + '%';
@@ -1203,7 +1460,12 @@
 
         thumbImg.style.display = 'none';
         const thumbnail = data.thumb || data.thumbnail || (data.picker && data.picker[0]?.thumb);
-        if (thumbnail) { thumbImg.src = thumbnail; thumbImg.style.display = 'block'; }
+        if (thumbnail) {
+          thumbImg.classList.add('loading');
+          thumbImg.onload = () => thumbImg.classList.remove('loading');
+          thumbImg.src = thumbnail;
+          thumbImg.style.display = 'block';
+        }
         globalThumb = thumbnail || '';
 
         let rawList = data.picker || data.medias || data.links || [];
@@ -1219,17 +1481,21 @@
         globalTitle = data.title || '';
         pushHistory(urlInput, data.title || 'ভিডিও', globalThumb);
         box.style.display = 'none';
+        skel.classList.remove('show');
         resultDiv.style.display = 'block';
         titleText.innerText = data.title || 'ডাউনলোড রেডি!';
         renderMediaList();
       } catch (error) {
         clearInterval(timer);
         box.style.display = 'none';
+        skel.classList.remove('show');
         card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
         toast('ত্রুটি: ' + error.message);
       } finally {
         fill.classList.remove('done');
         btn.disabled = false;
+        document.body.classList.remove('busy');
+        skel.classList.remove('show');
       }
     }
 

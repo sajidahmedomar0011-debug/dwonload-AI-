@@ -134,6 +134,31 @@ def favicon():
     return "", 204
 
 
+# ---------- PWA: manifest, service worker, আইকন ----------
+@app.get("/manifest.json")
+def pwa_manifest():
+    resp = send_from_directory(BASE_DIR, "manifest.json")
+    resp.headers["Content-Type"] = "application/manifest+json; charset=utf-8"
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.get("/sw.js")
+def service_worker():
+    resp = send_from_directory(BASE_DIR, "sw.js")
+    resp.headers["Content-Type"] = "application/javascript; charset=utf-8"
+    resp.headers["Service-Worker-Allowed"] = "/"
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.get("/icon-<int:px>.png")
+def pwa_icon(px):
+    if px not in (192, 512):
+        return "", 404
+    return send_from_directory(BASE_DIR, f"icon-{px}.png")
+
+
 @app.get("/api/health")
 def health():
     """সার্ভার ও ডিপেন্ডেন্সির অবস্থা দেখায়।"""
