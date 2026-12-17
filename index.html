@@ -69,6 +69,10 @@
                         radial-gradient(circle at 70% 80%, rgba(255,255,255,0.01) 0%, transparent 60%);
     }
 
+    /* স্ক্রলবারের লাইন লুকানো — স্ক্রল টাচ/মাউসে তবু চলে */
+    .app-card { scrollbar-width: none; -ms-overflow-style: none; }
+    .app-card::-webkit-scrollbar { width: 0; height: 0; display: none; }
+
     /* ===== 3D WRAPPER ===== */
     .app-wrapper {
       width: 100%;
@@ -820,14 +824,16 @@
 
       <div class="input-group">
         <input type="url" id="videoUrl" placeholder="ভিডিওর লিংক দিন... (Enter চাপুন)" autocomplete="off" spellcheck="false" required>
-        <button class="btn-paste" onclick="pasteClipboard()">PASTE</button>
+        <button class="btn-paste" onclick="cutInput()" title="লিংক কাটুন — ক্লিপবোর্ডে সেভ থাকবে">✂️ CUT</button>
+        <button class="btn-paste" onclick="pasteClipboard()" title="ক্লিপবোর্ড থেকে পেস্ট">📋 PASTE</button>
       </div>
 
-      <button class="btn-main" id="btnMain" onclick="fetchVideo()">ডাউনলোড লিঙ্ক বের করুন</button>
+      <button class="btn-main" id="btnMain" onclick="fetchVideo()">ডাউনলোড</button>
 
       <div class="tool-row">
         <button class="tool-btn" onclick="openList('hist')" title="সাম্প্রতিক খোঁজের তালিকা">🕘 হিস্টরি</button>
         <button class="tool-btn" onclick="openList('fav')" title="পছন্দের ভিডিও">★ পছন্দ</button>
+        <button class="tool-btn" onclick="openList('dl')" title="সব ডাউনলোড হওয়া ফাইলের তালিকা">📥 ডাউনলোড</button>
         <button class="tool-btn" id="installBtn" onclick="installApp()" title="অ্যাপটি ফোন/ডেস্কটপে ইনস্টল করুন">⬇️ ইনস্টল</button>
       </div>
 
@@ -858,7 +864,7 @@
   <div class="dev-credit" onclick="openModal()">
     <div class="icon">S</div>
     <div class="text">
-      <strong>All Rights</strong> for SAJID AHMED
+      <strong>Designed &amp; Developed</strong> by SAJID AHMED
     </div>
   </div>
 
@@ -877,8 +883,8 @@
 
       <!-- Section 3: Copyright Footer -->
       <div class="footer-text">
-        <p style="color: #ffffff; font-weight: 600;">© 2026 Copyrights law . All Rights Reserved.</p>
-        <p style="margin-top: 4px;"> Build for personal use </p>
+        <p style="color: #ffffff; font-weight: 600;">© 2026 SAJID AHMED. All Rights Reserved.</p>
+        <p style="margin-top: 4px;">Built for personal use only.</p>
       </div>
     </div>
   </div>
@@ -891,6 +897,7 @@
       <div class="list-tabs">
         <button class="list-tab active" data-tab="hist" onclick="switchTab('hist')">🕘 হিস্টরি</button>
         <button class="list-tab" data-tab="fav" onclick="switchTab('fav')">★ পছন্দ</button>
+        <button class="list-tab" data-tab="dl" onclick="switchTab('dl')">📥 ডাউনলোড</button>
       </div>
       <div class="list-body" id="listBody"></div>
       <button class="list-clear" id="listClear" onclick="clearCurrent()">সব মুছেফেলুন</button>
@@ -935,6 +942,17 @@
       } catch (err) { toast('Paste কাজ করছে না — ইনপুটে লং-প্রেস করে নিজে paste করুন'); }
     }
 
+    // CUT — লিংক কেটে ক্লিপবোর্ডে সেভ করে ইনপুট খালি করে
+    async function cutInput() {
+      const inp = document.getElementById('videoUrl');
+      const v = inp.value.trim();
+      if (!v) { toast('কাটার মতো কিছু নেই'); return; }
+      try { await navigator.clipboard.writeText(v); } catch (e) {}
+      inp.value = '';
+      inp.focus();
+      toast('✂️ লিংক কাটা হয়েছে — ক্লিপবোর্ডে সেভ থাকলো');
+    }
+
     function copyLink(url, btnElement) {
       const done = () => { btnElement.innerText = 'কপিড!'; setTimeout(() => btnElement.innerText = 'LINK', 2000); };
       if (navigator.clipboard && window.isSecureContext) {
@@ -968,7 +986,7 @@
     // ============================================================
     // নতুন ফিচার: হিস্টরি, পছন্দ, QR, থিম, নোটিফিকেশন, ড্র্যাগ-ড্রপ
     // ============================================================
-    const LS = { hist: 'pd_history', fav: 'pd_favs', acc: 'pd_acc', notify: 'pd_notify', theme: 'pd_theme' };
+    const LS = { hist: 'pd_history', fav: 'pd_favs', dls: 'pd_downloads', acc: 'pd_acc', notify: 'pd_notify', theme: 'pd_theme' };
 
     function loadArr(k) { try { return JSON.parse(localStorage.getItem(k)) || []; } catch (e) { return []; } }
     function saveArr(k, v) { try { localStorage.setItem(k, JSON.stringify(v.slice(0, 50))); } catch (e) {} }
@@ -1001,6 +1019,16 @@
       const it = h.find(x => x.url === url);
       if (it) { it.dl = (it.dl || 0) + 1; saveArr(LS.hist, h); }
     }
+
+    // ডাউনলোড লিস্ট — প্রতিবার ফাইল সম্পন্ন হলে নাম/সাইজসহ সেভ হয়
+    function recordDownload(it, bytes) {
+      try {
+        const arr = loadArr(LS.dls);
+        arr.unshift({ title: it.name || globalTitle || 'video', url: it.rawUrl,
+                      ts: Date.now(), size: bytes || 0, thumb: globalThumb || '' });
+        saveArr(LS.dls, arr.slice(0, 300));
+      } catch (e) {}
+    }
     function isFav(url) { return loadArr(LS.fav).some(x => x.url === url); }
     function toggleFav(it, btn) {
       const favs = loadArr(LS.fav);
@@ -1014,18 +1042,22 @@
     }
 
     let curTab = 'hist';
+    const keyOf = t => t === 'hist' ? LS.hist : (t === 'dl' ? LS.dls : LS.fav);
     function openList(tab) { curTab = tab || 'hist'; syncTabs(); renderList(); document.getElementById('listModal').classList.add('active'); }
     function closeList() { document.getElementById('listModal').classList.remove('active'); }
     function closeListOnOverlay(e) { if (e.target.classList.contains('modal-overlay')) closeList(); }
     function switchTab(t) { curTab = t; syncTabs(); renderList(); }
     function syncTabs() { document.querySelectorAll('.list-tab').forEach(x => x.classList.toggle('active', x.dataset.tab === curTab)); }
     function renderList() {
-      const key = curTab === 'hist' ? LS.hist : LS.fav;
+      const key = keyOf(curTab);
       const arr = loadArr(key);
       const body = document.getElementById('listBody');
       document.getElementById('listClear').style.display = arr.length ? 'block' : 'none';
       if (!arr.length) {
-        body.innerHTML = `<div class="list-empty">${curTab === 'hist' ? 'খালি — এখনো কিছু খোঁজা হয়নি 🕘' : 'খালি — ★ বাটন চেপে পছন্দের ভিডিও সেভ করুন'}</div>`;
+        const empty = curTab === 'hist' ? 'খালি — এখনো কিছু খোঁজা হয়নি 🕘'
+          : curTab === 'dl' ? 'খালি — এখনো কোনো ফাইল ডাউনলোড হয়নি 📥'
+          : 'খালি — ★ বাটন চেপে পছন্দের ভিডিও সেভ করুন';
+        body.innerHTML = `<div class="list-empty">${empty}</div>`;
         return;
       }
       body.innerHTML = arr.map((x, i) => `
@@ -1033,7 +1065,9 @@
           ${x.thumb ? `<img src="${escapeHtml(x.thumb)}" loading="lazy" alt="">` : '<img alt="" style="display:none">'}
           <div class="li-main">
             <div class="li-title">${escapeHtml(x.title || x.url)}</div>
-            <div class="li-sub">${timeAgo(x.ts)}${x.dl ? ` • ↓ ${x.dl} বার ডাউনলোড` : ''}</div>
+            <div class="li-sub">${timeAgo(x.ts)}${curTab === 'dl'
+              ? (x.size ? ` • ${fmtSize(x.size)}` : '')
+              : (x.dl ? ` • ↓ ${x.dl} বার ডাউনলোড` : '')}</div>
           </div>
           <button class="li-x" data-del="${i}">✕</button>
         </div>`).join('');
@@ -1042,19 +1076,19 @@
       const del = e.target.closest('[data-del]');
       if (del) {
         e.stopPropagation();
-        const key = curTab === 'hist' ? LS.hist : LS.fav;
+        const key = keyOf(curTab);
         const arr = loadArr(key); arr.splice(+del.dataset.del, 1); saveArr(key, arr); renderList();
         return;
       }
       const use = e.target.closest('[data-use]');
       if (use) {
-        const key = curTab === 'hist' ? LS.hist : LS.fav;
+        const key = keyOf(curTab);
         const x = loadArr(key)[+use.dataset.use];
         if (x) { closeList(); document.getElementById('videoUrl').value = x.url; fetchVideo(); }
       }
     });
     function clearCurrent() {
-      localStorage.removeItem(curTab === 'hist' ? LS.hist : LS.fav);
+      localStorage.removeItem(keyOf(curTab));
       renderList(); toast('সব মুছে ফেলা হয়েছে');
     }
 
@@ -1341,7 +1375,7 @@
             speed = (s.bytes - lastBytes) / ((now - lastTime) / 1000);
             lastBytes = s.bytes; lastTime = now;
           }
-          if (s.status === 'done') { set(100, 'সম্পন্ন — ফাইল সেভ হয়েছে ✓', '100%'); break; }
+          if (s.status === 'done') { set(100, 'সম্পন্ন — ফাইল সেভ হয়েছে ✓', '100%'); recordDownload(it, s.bytes); break; }
           const spd = speed > 0 ? ` • ${fmtSize(speed)}/s` : '';
           if (s.total > 0) {
             shown = Math.max(shown, Math.min(99, s.percent || 1));
