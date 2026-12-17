@@ -48,6 +48,18 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # ফোল্ডার মুছে ফেললেও সার্ভার ক্র্যাশ করে না।
 DL_DIR = os.path.join(tempfile.gettempdir(), "personal-downloader")
 COOKIES = os.path.join(BASE_DIR, "cookies.txt")  # প্রাইভেট/লগইন পোস্টের জন্য (ঐচ্ছিক)
+
+# YouTube bot-check bypass — cookies GitHub-এ কমিট হবে না,
+# Render Dashboard-এর env (YT_COOKIES_B64) থেকে base64 ডিকোড করে লোড হয়।
+_ck_b64 = os.environ.get("YT_COOKIES_B64", "").strip()
+if _ck_b64:
+    try:
+        import base64 as _b64mod
+        with open(COOKIES, "wb") as _ckf:
+            _ckf.write(_b64mod.b64decode(_ck_b64))
+        print("✅ YouTube cookies লোড হয়েছে (env)")
+    except Exception as _cke:
+        print("⚠️ cookies লোড ব্যর্থ:", _cke)
 INDEX_FILE = "index.html"
 PORT = int(os.environ.get("PORT", 3000))
 FILE_TTL = 3600  # ডাউনলোড করা ফাইল কতক্ষণ থাকবে (সেকেন্ড)
