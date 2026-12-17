@@ -173,6 +173,24 @@ def fetch_video():
         fmts = info.get("formats") or []
         has_video = lambda f: f.get("vcodec") not in (None, "none")
         has_audio = lambda f: f.get("acodec") not in (None, "none")
+        fsize = lambda f: f.get("filesize") or f.get("filesize_approx") or 0
+
+        # প্রতিটি কোয়ালিটির আনুমানিক সাইজ — ডাউনলোডের আগেই ইউজার দেখতে পায়
+        best_combined, best_video, best_audio = {}, {}, 0
+        for f in fmts:
+            size = fsize(f)
+            if not size:
+                continue
+            if has_video(f) and has_audio(f) and f.get("height"):
+                best_combined[f["height"]] = max(best_combined.get(f["height"], 0), size)
+            elif has_video(f) and f.get("height"):
+                best_video[f["height"]] = max(best_video.get(f["height"], 0), size)
+            elif has_audio(f):
+                best_audio = max(best_audio, size)
+
+        def size_for(h):
+            merged = (best_video[h] + best_audio) if best_video.get(h) else 0
+            return max(best_combined.get(h, 0), merged)
 
         # ffmpeg না থাকলে শুধু অডিও-সহ ফরম্যাটই দেখাবে
         if HAS_FFMPEG:
@@ -197,19 +215,28 @@ def fetch_video():
                 "quality": f"{h}p",
                 "extension": "mp4",
                 "selector": selector,
+                "size": size_for(h),
             })
 
         if not medias:
             medias.append({
                 "url": url, "quality": "Best",
-                "extension": "mp4", "selector": "best",
+                "extension": "mp4", "selector": "best", "size": 0,
             })
 
         if any(has_audio(f) for f in fmts):
             medias.append({
                 "url": url, "quality": "Audio", "extension": "m4a",
                 "selector": "bestaudio[ext=m4a]/bestaudio/best",
+                "size": best_audio,
             })
+            # MP3 — সরাসরি অডিও কনভার্ট (ffmpeg পাইপে, সার্ভারে ফাইল সেভ ছাড়া)
+            if HAS_FFMPEG:
+                medias.append({
+                    "url": url, "quality": "MP3", "extension": "mp3",
+                    "selector": "bestaudio[ext=m4a]/bestaudio/best",
+                    "conv": "mp3", "size": best_audio,
+                })
 
         return jsonify(
             title=info.get("title") or "ডাউনলোড রেডি!",
@@ -340,11 +367,12 @@ def resolve_stream(url, selector):
     raise last_error or RuntimeError("স্ট্রিম লিঙ্ক তৈরি করা যায়নি")
 
 
-def open_ffmpeg_stream(inputs, maps):
-    """ffmpeg দিয়ে সোর্স থেকে লাইভে ভিডিও+অডিও জোড়া লাগিয়ে stdout এ পাঠায়।
+def open_ffmpeg_stream(inputs, maps, kind="merge"):
+    """ffmpeg দিয়ে সোর্স থেকে লাইভে প্রসেস করে stdout এ পাঠায়।
     সার্ভারে কোনো ফাইল সেভ হয় না — পুরোটাই পাইপে স্ট্রিম হয়।
     inputs: [(url, headers_dict), ...]
     maps:   ["0:v:0", "1:a:0"] বা None (একটি সোর্স হলে)
+    kind:   "merge" → ভিডিও+অডিও জোড়া (mp4), "mp3" → অডিও কনভার্ট
     """
     if not HAS_FFMPEG:
         raise RuntimeError("এই কোয়ালিটি স্ট্রিম করতে ffmpeg লাগবে")
@@ -352,19 +380,31 @@ def open_ffmpeg_stream(inputs, maps):
     def hdr_lines(h):
         return "".join(f"{k}: {v}\r\n" for k, v in (h or {}).items())
 
+    # YouTube কখনো ডিফল্ট UA দেখে 403 দেয় — সবসময় ব্রাউজার UA বসিয়ে দিই
+    browser_ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+
     cmd = [shutil.which("ffmpeg") or "ffmpeg",
            "-y", "-hide_banner", "-loglevel", "error", "-nostdin"]
     for media_url, headers in inputs:
-        if headers:
-            cmd += ["-headers", hdr_lines(headers)]
+        merged = dict(headers or {})
+        if not any(k.lower() == "user-agent" for k in merged):
+            merged["User-Agent"] = browser_ua
+        if merged:
+            cmd += ["-headers", hdr_lines(merged)]
         cmd += ["-i", media_url]
-    if maps:
-        for m in maps:
-            cmd += ["-map", m]
-    # পাইপে লেখার জন্য fragmented MP4 — ব্রাউজার সরাসরি প্লে করতে পারে
-    cmd += ["-c", "copy",
-            "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
-            "-f", "mp4", "pipe:1"]
+
+    if kind == "mp3":
+        # শুধু অডিও তুলে MP3 এনকোড — পাইপে, কোনো টেম্প ফাইল ছাড়া
+        cmd += ["-vn", "-c:a", "libmp3lame", "-q:a", "4", "-f", "mp3", "pipe:1"]
+    else:
+        if maps:
+            for m in maps:
+                cmd += ["-map", m]
+        # পাইপে লেখার জন্য fragmented MP4 — ব্রাউজার সরাসরি প্লে করতে পারে
+        cmd += ["-c", "copy",
+                "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
+                "-f", "mp4", "pipe:1"]
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
@@ -583,6 +623,7 @@ def stream_media():
     url = (request.args.get("u") or "").strip()
     selector = request.args.get("sel") or "best"
     mode = "see" if request.args.get("mode") == "see" else "dl"
+    conv = request.args.get("conv") or ""
     name = request.args.get("n") or "video.mp4"
     job_id = re.sub(r"[^A-Za-z0-9_-]", "", request.args.get("job") or "")[:40] or None
 
@@ -603,6 +644,15 @@ def stream_media():
         print("[Stream Error]", exc)
         _job_fail(job_id, clean_err(exc))
         return _stream_error(clean_err(exc), 502)
+
+    if conv == "mp3":
+        # অডিও সরাসরি MP3-এ কনভার্ট করে স্ট্রিম — সার্ভারে কিছু সেভ হয় না
+        if data["mode"] != "single":
+            return _stream_error("MP3 করার মতো অডিও লিঙ্ক পাওয়া যায়নি", 502)
+        return _serve_ffmpeg(
+            [(data["media_url"], data.get("headers"))], None, "audio/mpeg",
+            mode, name, job_id, data.get("total") or 0, kind="mp3",
+        )
 
     if data["mode"] == "merge":
         # আলাদা ভিডিও+অডিও → ffmpeg দিয়ে লাইভে জোড়া, সার্ভারে কিছু সেভ হয় না
@@ -685,10 +735,10 @@ def _serve_single(data, mode, name, job_id):
     return Response(generate(), status=status, headers=out)
 
 
-def _serve_ffmpeg(inputs, maps, mime, mode, name, job_id, total):
-    """ffmpeg পাইপ থেকে স্ট্রিম (merge / HLS) — কোনো টেম্প ফাইল লাগে না।"""
+def _serve_ffmpeg(inputs, maps, mime, mode, name, job_id, total, kind="merge"):
+    """ffmpeg পাইপ থেকে স্ট্রিম (merge / HLS / MP3) — কোনো টেম্প ফাইল লাগে না।"""
     try:
-        proc = open_ffmpeg_stream(inputs, maps)
+        proc = open_ffmpeg_stream(inputs, maps, kind)
     except Exception as exc:
         _job_fail(job_id, clean_err(exc))
         return _stream_error(clean_err(exc), 500)
@@ -707,7 +757,7 @@ def _serve_ffmpeg(inputs, maps, mime, mode, name, job_id, total):
 
     out = {"Content-Type": mime or "video/mp4", "Cache-Control": "no-store"}
     if mode != "see":
-        out["Content-Disposition"] = _attachment_header(name, "mp4")
+        out["Content-Disposition"] = _attachment_header(name, "mp3" if kind == "mp3" else "mp4")
 
     if request.method == "HEAD":
         proc.kill()

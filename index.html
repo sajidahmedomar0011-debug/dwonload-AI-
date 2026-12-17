@@ -10,6 +10,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 
+  <!-- QR কোড (ফোনে স্ক্যান করার জন্য) — লোড না হলে বাক্সে লিংক দেখাবে -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
   <style>
     /* ===== ROOT ===== */
     :root {
@@ -22,6 +25,8 @@
       --font-sans: 'Inter', sans-serif;
       --font-code: 'JetBrains Mono', monospace;
       --glow-color: rgba(255, 255, 255, 0.15);
+      --acc1: #ffffff;
+      --acc2: #d4d4d8;
     }
 
     * {
@@ -589,6 +594,64 @@
     @keyframes shake{20%,60%{transform:translateX(-8px)}40%,80%{transform:translateX(8px)}}
     .toast{position:fixed;left:50%;bottom:90px;transform:translate(-50%,30px);background:#fff;color:#000;font:600 .8rem var(--font-code);padding:11px 20px;border-radius:99px;opacity:0;pointer-events:none;transition:all .4s cubic-bezier(.16,1,.3,1);z-index:1000;max-width:90vw;text-align:center}
     .toast.show{opacity:1;transform:translate(-50%,0)}
+    /* ===== নতুন ফিচার স্টাইল: স্ট্যাটাস, টুলবার, হিস্টরি, QR, থিম ===== */
+    .server-strip{display:flex;justify-content:center;gap:14px;flex-wrap:wrap;font-family:var(--font-code);font-size:.62rem;color:#71717a;margin-bottom:16px;letter-spacing:.4px;animation:riseIn .8s .05s backwards}
+    .ss-item{display:flex;align-items:center;gap:6px}
+    .ss-dot{width:6px;height:6px;border-radius:50%;background:#52525b;display:inline-block}
+    .ss-dot.on{background:#34d399;box-shadow:0 0 8px #34d399;animation:pulse 1.6s ease-in-out infinite}
+    .ss-dot.off{background:#f87171;box-shadow:0 0 8px #f87171}
+
+    .tool-row{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap;animation:riseIn .8s .7s backwards}
+    .tool-btn{flex:1;min-width:56px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);color:#a1a1aa;padding:9px 6px;border-radius:12px;font-size:.68rem;font-family:var(--font-code);cursor:pointer;transition:all .2s ease;display:flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap}
+    .tool-btn:hover{background:rgba(255,255,255,.1);color:#fff;border-color:rgba(255,255,255,.22);transform:translateY(-2px)}
+    .tool-btn.active{background:rgba(255,255,255,.16);color:#fff;border-color:rgba(255,255,255,.35);box-shadow:0 0 14px rgba(255,255,255,.12)}
+
+    .acc-wrap{position:relative;flex:1;min-width:56px;display:flex}
+    .acc-wrap .tool-btn{flex:1;width:100%}
+    .acc-pop{position:absolute;bottom:calc(100% + 10px);right:0;background:rgba(14,14,18,.98);border:1px solid rgba(255,255,255,.15);border-radius:16px;padding:12px;display:none;gap:9px;z-index:60;box-shadow:0 18px 50px rgba(0,0,0,.85)}
+    .acc-pop.show{display:flex;animation:riseIn .25s ease}
+    .acc-dot{width:26px;height:26px;border-radius:50%;border:2px solid transparent;cursor:pointer;transition:transform .15s ease;padding:0}
+    .acc-dot:hover{transform:scale(1.22)}
+    .acc-dot.sel{border-color:#fff;transform:scale(1.1)}
+
+    .size-txt{font-family:var(--font-code);font-size:.62rem;color:#71717a;margin-left:6px;white-space:nowrap}
+    .btn-star{background:none;border:none;color:#52525b;font-size:.95rem;cursor:pointer;padding:2px 3px;transition:all .2s ease;line-height:1}
+    .btn-star:hover{transform:scale(1.3);color:#fbbf24}
+    .btn-star.on{color:#fbbf24;text-shadow:0 0 12px rgba(251,191,36,.65)}
+    .badge-mp3{background:linear-gradient(135deg,var(--acc1),var(--acc2));color:#0e0e12}
+    .row-content{flex-wrap:wrap;gap:8px}
+    .actions{flex-wrap:wrap}
+
+    .progress-fill{background:linear-gradient(90deg,var(--acc1),var(--acc2));box-shadow:0 0 10px var(--acc1)}
+    .bg-orb.o1{background:var(--acc1);opacity:.07}
+    .bg-orb.o2{background:var(--acc2);opacity:.06}
+
+    .list-tabs{display:flex;gap:8px;margin-bottom:14px}
+    .list-tab{flex:1;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);color:#a1a1aa;padding:10px 8px;border-radius:12px;font-size:.76rem;font-weight:700;cursor:pointer;font-family:var(--font-code);transition:all .2s ease}
+    .list-tab.active{background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3)}
+    .list-body{display:flex;flex-direction:column;gap:10px;max-height:46vh;overflow-y:auto;padding-right:4px}
+    .list-item{display:flex;gap:12px;align-items:center;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);border-radius:14px;padding:10px;cursor:pointer;transition:all .2s ease;animation:rowIn .4s cubic-bezier(.16,1,.3,1) backwards}
+    .list-item:hover{background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.2);transform:translateX(4px)}
+    .list-item img{width:64px;height:40px;object-fit:cover;border-radius:8px;flex-shrink:0;background:#18181b}
+    .li-main{flex:1;min-width:0}
+    .li-title{font-size:.76rem;color:#e4e4e7;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .li-sub{font-size:.62rem;color:#71717a;font-family:var(--font-code);margin-top:4px}
+    .li-x{background:none;border:none;color:#52525b;font-size:.9rem;cursor:pointer;padding:8px;flex-shrink:0;transition:color .2s ease}
+    .li-x:hover{color:#f87171}
+    .list-empty{text-align:center;color:#52525b;font-size:.78rem;padding:40px 14px;font-family:var(--font-code);line-height:1.9}
+    .list-clear{width:100%;margin-top:14px;background:rgba(248,113,113,.07);border:1px solid rgba(248,113,113,.28);color:#f87171;padding:11px;border-radius:12px;font-size:.74rem;font-weight:700;cursor:pointer;font-family:var(--font-code);transition:all .2s ease}
+    .list-clear:hover{background:rgba(248,113,113,.18);transform:translateY(-1px)}
+
+    .qr-sheet{text-align:center}
+    .qr-box{display:inline-block;background:#fff;padding:16px;border-radius:18px;margin-top:4px;box-shadow:0 12px 40px rgba(0,0,0,.5)}
+    .qr-box img,.qr-box canvas{display:block;margin:0 auto}
+    .qr-caption{font-size:.86rem;color:#f4f4f5;margin-top:18px;font-weight:700}
+    .qr-url{font-family:var(--font-code);font-size:.62rem;color:#71717a;margin-top:8px;word-break:break-all;padding:0 16px;line-height:1.6}
+
+    .drop-overlay{position:fixed;inset:0;background:rgba(0,0,0,.86);backdrop-filter:blur(8px);display:none;align-items:center;justify-content:center;z-index:2000}
+    .drop-overlay.show{display:flex}
+    .drop-inner{border:2px dashed rgba(255,255,255,.45);border-radius:24px;padding:40px 54px;font-size:1rem;font-weight:700;color:#fff;background:rgba(255,255,255,.05);animation:pulse 1.4s ease-in-out infinite;text-align:center}
+
     @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important}}
   </style>
 </head>
@@ -598,17 +661,34 @@
   <!-- ===== 3D CARD WRAPPER ===== -->
   <div class="app-wrapper" id="appWrapper">
     <div class="app-card" id="appCard">
+      <div class="server-strip">
+        <span class="ss-item"><i class="ss-dot" id="ssDot"></i><span id="ssStatus">যাচাই হচ্ছে...</span></span>
+        <span class="ss-item" id="ssYtdlp">yt-dlp —</span>
+        <span class="ss-item" id="ssFfmpeg">ffmpeg —</span>
+      </div>
+
       <div class="header">
         <span class="badge">PURE DIRECT EXTRACTOR</span>
         <h1 class="title">Personal Downloader</h1>
       </div>
 
       <div class="input-group">
-        <input type="url" id="videoUrl" placeholder="ভিডিওর লিংক দিন..." required>
+        <input type="url" id="videoUrl" placeholder="ভিডিওর লিংক দিন... (Enter চাপুন)" autocomplete="off" spellcheck="false" required>
         <button class="btn-paste" onclick="pasteClipboard()">PASTE</button>
       </div>
 
       <button class="btn-main" id="btnMain" onclick="fetchVideo()">ডাউনলোড লিঙ্ক বের করুন</button>
+
+      <div class="tool-row">
+        <button class="tool-btn" onclick="openList('hist')" title="সাম্প্রতিক খোঁজের তালিকা">🕘 হিস্টরি</button>
+        <button class="tool-btn" onclick="openList('fav')" title="পছন্দের ভিডিও">★ পছন্দ</button>
+        <button class="tool-btn" onclick="openQR()" title="QR কোড — ফোনে স্ক্যান করুন">🔗 QR</button>
+        <button class="tool-btn" id="bellBtn" onclick="toggleNotify()" title="ডাউনলোড সম্পন্ন হলে জানাতে চালু করুন">🔔</button>
+        <div class="acc-wrap">
+          <button class="tool-btn" onclick="toggleAcc(event)" title="থিমের রঙ বদলান">🎨</button>
+          <div class="acc-pop" id="accPop"></div>
+        </div>
+      </div>
 
       <div class="extract-box" id="extractBox">
         <div class="progress-info"><span id="exText">লিঙ্ক বের করা হচ্ছে...</span><span id="exNum">1%</span></div>
@@ -652,11 +732,42 @@
     </div>
   </div>
 
+  <!-- ===== HISTORY / FAVORITES MODAL ===== -->
+  <div class="modal-overlay" id="listModal" onclick="closeListOnOverlay(event)">
+    <div class="modal-sheet">
+      <div class="drag-handle"></div>
+      <button class="modal-close-btn" onclick="closeList()">✕</button>
+      <div class="list-tabs">
+        <button class="list-tab active" data-tab="hist" onclick="switchTab('hist')">🕘 হিস্টরি</button>
+        <button class="list-tab" data-tab="fav" onclick="switchTab('fav')">★ পছন্দ</button>
+      </div>
+      <div class="list-body" id="listBody"></div>
+      <button class="list-clear" id="listClear" onclick="clearCurrent()">সব মুছেফেলুন</button>
+    </div>
+  </div>
+
+  <!-- ===== QR MODAL (ফোনে স্ক্যান করার জন্য) ===== -->
+  <div class="modal-overlay" id="qrModal" onclick="closeQROnOverlay(event)">
+    <div class="modal-sheet qr-sheet">
+      <div class="drag-handle"></div>
+      <button class="modal-close-btn" onclick="closeQR()">✕</button>
+      <div class="qr-box" id="qrBox"></div>
+      <p class="qr-caption" id="qrCaption">ফোনে স্ক্যান করুন</p>
+      <div class="qr-url" id="qrUrlText"></div>
+    </div>
+  </div>
+
+  <!-- ===== DRAG & DROP OVERLAY ===== -->
+  <div class="drop-overlay" id="dropOverlay">
+    <div class="drop-inner">📎 ভিডিওর লিঙ্ক এখানে ছাড়ুন</div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script>
     let globalMediaList = [];
     let globalTitle = '';
+    let globalThumb = '';
     let downloadItems = [];
 
     // ===== MODAL FUNCTIONS =====
@@ -712,6 +823,205 @@
       clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), 3200);
     }
 
+    // ============================================================
+    // নতুন ফিচার: হিস্টরি, পছন্দ, QR, থিম, নোটিফিকেশন, ড্র্যাগ-ড্রপ
+    // ============================================================
+    const LS = { hist: 'pd_history', fav: 'pd_favs', acc: 'pd_acc', notify: 'pd_notify' };
+
+    function loadArr(k) { try { return JSON.parse(localStorage.getItem(k)) || []; } catch (e) { return []; } }
+    function saveArr(k, v) { try { localStorage.setItem(k, JSON.stringify(v.slice(0, 50))); } catch (e) {} }
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function fmtSize(b) {
+      if (!b || b < 0) return '0 B';
+      if (b >= 1073741824) return (b / 1073741824).toFixed(2) + ' GB';
+      if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
+      if (b >= 1024) return (b / 1024).toFixed(0) + ' KB';
+      return Math.round(b) + ' B';
+    }
+    function timeAgo(ts) {
+      const s = (Date.now() - ts) / 1000;
+      if (s < 60) return 'এইমাত্র';
+      if (s < 3600) return Math.floor(s / 60) + ' মিনিট আগে';
+      if (s < 86400) return Math.floor(s / 3600) + ' ঘণ্টা আগে';
+      return Math.floor(s / 86400) + ' দিন আগে';
+    }
+
+    // --- হিস্টরি ও পছন্দ (localStorage) ---
+    function pushHistory(url, title, thumb) {
+      const h = loadArr(LS.hist).filter(x => x.url !== url);
+      h.unshift({ url, title, thumb, ts: Date.now(), dl: 0 });
+      saveArr(LS.hist, h);
+    }
+    function bumpDownload(url) {
+      const h = loadArr(LS.hist);
+      const it = h.find(x => x.url === url);
+      if (it) { it.dl = (it.dl || 0) + 1; saveArr(LS.hist, h); }
+    }
+    function isFav(url) { return loadArr(LS.fav).some(x => x.url === url); }
+    function toggleFav(it, btn) {
+      const favs = loadArr(LS.fav);
+      const i = favs.findIndex(x => x.url === it.rawUrl);
+      if (i >= 0) { favs.splice(i, 1); btn.classList.remove('on'); toast('★ পছন্দ থেকে সরানো হয়েছে'); }
+      else {
+        favs.unshift({ url: it.rawUrl, title: globalTitle || it.name, thumb: globalThumb || '', ts: Date.now(), dl: 0 });
+        btn.classList.add('on'); toast('★ পছন্দে সেভ হয়েছে');
+      }
+      saveArr(LS.fav, favs);
+    }
+
+    let curTab = 'hist';
+    function openList(tab) { curTab = tab || 'hist'; syncTabs(); renderList(); document.getElementById('listModal').classList.add('active'); }
+    function closeList() { document.getElementById('listModal').classList.remove('active'); }
+    function closeListOnOverlay(e) { if (e.target.classList.contains('modal-overlay')) closeList(); }
+    function switchTab(t) { curTab = t; syncTabs(); renderList(); }
+    function syncTabs() { document.querySelectorAll('.list-tab').forEach(x => x.classList.toggle('active', x.dataset.tab === curTab)); }
+    function renderList() {
+      const key = curTab === 'hist' ? LS.hist : LS.fav;
+      const arr = loadArr(key);
+      const body = document.getElementById('listBody');
+      document.getElementById('listClear').style.display = arr.length ? 'block' : 'none';
+      if (!arr.length) {
+        body.innerHTML = `<div class="list-empty">${curTab === 'hist' ? 'খালি — এখনো কিছু খোঁজা হয়নি 🕘' : 'খালি — ★ বাটন চেপে পছন্দের ভিডিও সেভ করুন'}</div>`;
+        return;
+      }
+      body.innerHTML = arr.map((x, i) => `
+        <div class="list-item" style="animation-delay:${(i * 0.04).toFixed(2)}s" data-use="${i}">
+          ${x.thumb ? `<img src="${escapeHtml(x.thumb)}" loading="lazy" alt="">` : '<img alt="" style="display:none">'}
+          <div class="li-main">
+            <div class="li-title">${escapeHtml(x.title || x.url)}</div>
+            <div class="li-sub">${timeAgo(x.ts)}${x.dl ? ` • ↓ ${x.dl} বার ডাউনলোড` : ''}</div>
+          </div>
+          <button class="li-x" data-del="${i}">✕</button>
+        </div>`).join('');
+    }
+    document.getElementById('listBody').addEventListener('click', (e) => {
+      const del = e.target.closest('[data-del]');
+      if (del) {
+        e.stopPropagation();
+        const key = curTab === 'hist' ? LS.hist : LS.fav;
+        const arr = loadArr(key); arr.splice(+del.dataset.del, 1); saveArr(key, arr); renderList();
+        return;
+      }
+      const use = e.target.closest('[data-use]');
+      if (use) {
+        const key = curTab === 'hist' ? LS.hist : LS.fav;
+        const x = loadArr(key)[+use.dataset.use];
+        if (x) { closeList(); document.getElementById('videoUrl').value = x.url; fetchVideo(); }
+      }
+    });
+    function clearCurrent() {
+      localStorage.removeItem(curTab === 'hist' ? LS.hist : LS.fav);
+      renderList(); toast('সব মুছে ফেলা হয়েছে');
+    }
+
+    // --- QR কোড (ইনপুটে লিংক থাকলে সেটি, না হলে অ্যাপের লিংক) ---
+    function openQR() {
+      const input = document.getElementById('videoUrl').value.trim();
+      const target = /^https?:\/\//.test(input) ? input : location.href;
+      document.getElementById('qrUrlText').textContent = target;
+      document.getElementById('qrCaption').textContent = target === location.href
+        ? 'ফোনে স্ক্যান করে অ্যাপটি খুলুন'
+        : 'ফোনে স্ক্যান করে ভিডিও লিংকটি নিন';
+      const box = document.getElementById('qrBox');
+      box.innerHTML = '';
+      if (window.QRCode) {
+        new QRCode(box, { text: target, width: 180, height: 180, colorDark: '#000000', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.M });
+      } else {
+        box.innerHTML = `<div style="color:#000;font-size:.72rem;max-width:180px;word-break:break-all;padding:74px 6px">${escapeHtml(target)}</div>`;
+      }
+      document.getElementById('qrModal').classList.add('active');
+    }
+    function closeQR() { document.getElementById('qrModal').classList.remove('active'); }
+    function closeQROnOverlay(e) { if (e.target.classList.contains('modal-overlay')) closeQR(); }
+
+    // --- থিমের রঙ ---
+    const ACCENTS = [
+      ['ক্লাসিক সাদা', '#ffffff', '#c9c9cf'],
+      ['ভায়োলেট', '#8b5cf6', '#d946ef'],
+      ['সায়ান', '#22d3ee', '#3b82f6'],
+      ['এমারাল্ড', '#34d399', '#10b981'],
+      ['অ্যাম্বার', '#fbbf24', '#f97316'],
+      ['রোজ', '#fb7185', '#e11d48'],
+    ];
+    function applyAcc(i) {
+      const a = ACCENTS[i] || ACCENTS[0];
+      document.documentElement.style.setProperty('--acc1', a[1]);
+      document.documentElement.style.setProperty('--acc2', a[2]);
+      try { localStorage.setItem(LS.acc, i); } catch (e) {}
+      document.querySelectorAll('.acc-dot').forEach((d, j) => d.classList.toggle('sel', j === i));
+    }
+    function buildAccDots() {
+      const pop = document.getElementById('accPop');
+      pop.innerHTML = ACCENTS.map((a, i) =>
+        `<button class="acc-dot" data-acc="${i}" title="${a[0]}" style="background:linear-gradient(135deg,${a[1]},${a[2]})"></button>`).join('');
+      pop.querySelectorAll('.acc-dot').forEach(d => d.addEventListener('click', (e) => {
+        e.stopPropagation(); applyAcc(+d.dataset.acc); toast('থিম বদলানো হয়েছে 🎨');
+      }));
+    }
+    function toggleAcc(e) { e.stopPropagation(); document.getElementById('accPop').classList.toggle('show'); }
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.acc-wrap')) { const p = document.getElementById('accPop'); if (p) p.classList.remove('show'); }
+    });
+
+    // --- ডাউনলোড সম্পন্ন হলে ব্রাউজার নোটিফিকেশন ---
+    function notifyDone(name) {
+      try {
+        if (localStorage.getItem(LS.notify) === '1' && 'Notification' in window && Notification.permission === 'granted') {
+          new Notification('ডাউনলোড সম্পন্ন ✓', { body: name + ' — ফাইল সেভ হয়েছে' });
+        }
+      } catch (e) {}
+    }
+    function toggleNotify() {
+      if (!('Notification' in window)) { toast('এই ব্রাউজারে নোটিফিকেশন সাপোর্ট নেই'); return; }
+      const on = localStorage.getItem(LS.notify) === '1';
+      if (on) { try { localStorage.setItem(LS.notify, '0'); } catch (e) {} updateBell(); toast('🔔 নোটিফিকেশন বন্ধ'); return; }
+      Notification.requestPermission().then(p => {
+        if (p === 'granted') { try { localStorage.setItem(LS.notify, '1'); } catch (e) {} updateBell(); toast('🔔 ডাউনলোড শেষ হলে জানাবে'); }
+        else toast('অনুমতি দেওয়া হয়নি');
+      }).catch(() => toast('অনুমতি দেওয়া হয়নি'));
+    }
+    function updateBell() {
+      const b = document.getElementById('bellBtn');
+      if (!b) return;
+      let on = false; try { on = localStorage.getItem(LS.notify) === '1'; } catch (e) {}
+      b.classList.toggle('active', on);
+      b.title = on ? 'নোটিফিকেশন চালু — ক্লিক করে বন্ধ করুন' : 'ডাউনলোড সম্পন্ন হলে জানাতে চালু করুন';
+    }
+
+    // --- সার্ভার স্ট্যাটাস স্ট্রিপ ---
+    fetch('/api/health').then(r => r.json()).then(h => {
+      document.getElementById('ssDot').className = 'ss-dot ' + (h.ok ? 'on' : 'off');
+      document.getElementById('ssStatus').textContent = h.ok ? 'সার্ভার অনলাইন' : 'সার্ভারে সমস্যা';
+      document.getElementById('ssYtdlp').textContent = 'yt-dlp ' + (h.yt_dlp || '—');
+      document.getElementById('ssFfmpeg').textContent = h.ffmpeg ? 'ffmpeg ✓' : 'ffmpeg ✗';
+    }).catch(() => {
+      document.getElementById('ssDot').className = 'ss-dot off';
+      document.getElementById('ssStatus').textContent = 'সংযোগ নেই';
+    });
+
+    // --- Enter চাপলেই সার্চ + লিংক ড্র্যাপ করলেও ---
+    document.getElementById('videoUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchVideo(); });
+
+    let dragDepth = 0;
+    window.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; document.getElementById('dropOverlay').classList.add('show'); });
+    window.addEventListener('dragover', (e) => e.preventDefault());
+    window.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) document.getElementById('dropOverlay').classList.remove('show'); });
+    window.addEventListener('drop', (e) => {
+      e.preventDefault(); dragDepth = 0;
+      document.getElementById('dropOverlay').classList.remove('show');
+      const text = (e.dataTransfer && (e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain'))) || '';
+      const m = text.match(/https?:\/\/\S+/);
+      if (m) { document.getElementById('videoUrl').value = m[0].replace(/[),.]+$/, ''); fetchVideo(); }
+      else toast('কোনো লিংক পাওয়া যায়নি');
+    });
+
+    // --- শুরুর সেটিংস ---
+    buildAccDots();
+    applyAcc((() => { try { return +localStorage.getItem(LS.acc) || 0; } catch (e) { return 0; } })());
+    updateBell();
+
     // ফাইল সরাসরি ব্রাউজারের ডিফল্ট Downloads ফোল্ডারে সেভ হয়
     // (streaming — সার্ভারে কোনো ফাইল সেভ হয় না)
 
@@ -735,7 +1045,8 @@
       try {
         const q = `u=${encodeURIComponent(it.rawUrl)}` +
                   `&sel=${encodeURIComponent(it.selector || 'best')}` +
-                  `&n=${encodeURIComponent(it.name)}`;
+                  `&n=${encodeURIComponent(it.name)}` +
+                  (it.conv ? `&conv=${encodeURIComponent(it.conv)}` : '');
 
         // ১. সার্ভারে স্ট্রিম লিঙ্ক যাচাই (cache গরম হয়, এরর আগেই ধরা পড়ে)
         const r = await fetch(`/api/resolve?${q}`);
@@ -751,8 +1062,9 @@
         a.click();
         a.remove();
 
-        // ৩. প্রগ্রেস ট্র্যাক (সার্ভার কত বাইট পাঠিয়েছে তা থেকে)
+        // ৩. প্রগ্রেস ট্র্যাক — শতাংশ, স্পিড ও বাকি সময় সহ
         let shown = 1, misses = 0;
+        let lastBytes = 0, lastTime = Date.now(), speed = 0;
         while (true) {
           await new Promise(res => setTimeout(res, 700));
           const s = await (await fetch('/api/status/' + jobId)).json();
@@ -761,21 +1073,29 @@
             if (s.error === 'জব পাওয়া যায়নি' && misses++ < 15) continue;
             throw new Error(s.error || 'ডাউনলোড ব্যর্থ');
           }
+          const now = Date.now();
+          if (s.bytes > 0 && now > lastTime) {
+            speed = (s.bytes - lastBytes) / ((now - lastTime) / 1000);
+            lastBytes = s.bytes; lastTime = now;
+          }
           if (s.status === 'done') { set(100, 'সম্পন্ন — ফাইল সেভ হয়েছে ✓', '100%'); break; }
+          const spd = speed > 0 ? ` • ${fmtSize(speed)}/s` : '';
           if (s.total > 0) {
             shown = Math.max(shown, Math.min(99, s.percent || 1));
-            set(shown, `Downloading (${shown}%)`);
+            const eta = speed > 0 ? Math.max(1, Math.round((s.total - s.bytes) / speed)) : null;
+            set(shown, `Downloading (${shown}%)${spd}${eta ? ` • ~${eta}s বাকি` : ''}`);
           } else if (s.bytes > 0) {
-            const mb = (s.bytes / 1048576).toFixed(1);
-            set(65, `Streaming… ${mb} MB`, mb + ' MB');
+            set(65, `Streaming${spd}`, fmtSize(s.bytes));
           } else {
             set(5, 'শুরু হচ্ছে...', '…');
           }
         }
         fill.classList.add('done');
         toast('ডাউনলোড সম্পন্ন — ফাইল সেভ হয়েছে ✓');
+        bumpDownload(it.rawUrl);
+        notifyDone(it.name);
       } catch (e) {
-        toast('ত্রুটি: ' + e.message);
+        toast('⚠️ ত্রুটি: ' + e.message);
       }
 
       setTimeout(() => {
@@ -795,11 +1115,13 @@
         const ext = (item.extension || 'mp4').toLowerCase();
         const base = (globalTitle || 'video').replace(/[^\w\u0980-\u09FF\- ]+/g, '').trim().slice(0, 50).replace(/\s+/g, '_') || 'video';
         const safeName = `${base}_${index+1}.${ext}`;
+        const conv = item.conv ? `&conv=${encodeURIComponent(item.conv)}` : '';
+        const sizeStr = item.size ? `≈ ${fmtSize(item.size)}` : '';
 
         const serverStreamUrl = (mode) =>
           `/api/stream?u=${encodeURIComponent(rawUrl)}` +
           `&sel=${encodeURIComponent(item.selector || 'best')}` +
-          `&n=${encodeURIComponent(safeName)}&mode=${mode}`;
+          `&n=${encodeURIComponent(safeName)}&mode=${mode}${conv}`;
 
         const card = document.createElement('div');
         card.className = 'download-row';
@@ -807,10 +1129,12 @@
         card.innerHTML = `
           <div class="row-content">
             <div>
-              <span class="quality-badge">${qualityStr.toUpperCase()}</span>
+              <span class="quality-badge${ext === 'mp3' ? ' badge-mp3' : ''}">${qualityStr.toUpperCase()}</span>
               <span style="font-size:0.75rem; color:#71717a; margin-left:6px; font-family:var(--font-code);">${ext.toUpperCase()}</span>
+              <span class="size-txt">${sizeStr}</span>
             </div>
             <div class="actions">
+              <button class="btn-star${isFav(rawUrl) ? ' on' : ''}" data-act="star" data-i="${index}" title="পছন্দে রাখুন">★</button>
               <a class="btn-see" href="#" target="_blank" rel="noopener">SEE</a>
               <button class="btn-copy" data-act="copy" data-i="${index}">LINK</button>
               <button class="btn-dl" data-act="dl" data-i="${index}">DOWNLOAD</button>
@@ -829,7 +1153,7 @@
         `;
         // SEE → নতুন ট্যাবে সার্ভার-প্রক্সি স্ট্রিম (আসল CDN URL ইউজার দেখে না)
         card.querySelector('.btn-see').href = serverStreamUrl('see');
-        downloadItems[index] = { rawUrl, selector: item.selector, name: safeName };
+        downloadItems[index] = { rawUrl, selector: item.selector, name: safeName, conv: item.conv };
         btnContainer.appendChild(card);
       });
     }
@@ -880,6 +1204,7 @@
         thumbImg.style.display = 'none';
         const thumbnail = data.thumb || data.thumbnail || (data.picker && data.picker[0]?.thumb);
         if (thumbnail) { thumbImg.src = thumbnail; thumbImg.style.display = 'block'; }
+        globalThumb = thumbnail || '';
 
         let rawList = data.picker || data.medias || data.links || [];
         globalMediaList = rawList.filter(item => item.url || item.link);
@@ -892,6 +1217,7 @@
         }
 
         globalTitle = data.title || '';
+        pushHistory(urlInput, data.title || 'ভিডিও', globalThumb);
         box.style.display = 'none';
         resultDiv.style.display = 'block';
         titleText.innerText = data.title || 'ডাউনলোড রেডি!';
@@ -913,6 +1239,7 @@
       const it = downloadItems[+b.dataset.i];
       if (!it) return;
       if (b.dataset.act === 'copy') copyLink(it.rawUrl, b);
+      else if (b.dataset.act === 'star') toggleFav(it, b);
       else startProgressDownload(b, it, +b.dataset.i);
     });
 
