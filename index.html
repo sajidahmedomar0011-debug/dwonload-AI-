@@ -24,8 +24,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 
-  <!-- QR কোড (ফোনে স্ক্যান করার জন্য) — লোড না হলে বাক্সে লিংক দেখাবে -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <!-- (QR মুছে ফেলা হয়েছে) -->
 
   <style>
     /* ===== ROOT ===== */
@@ -50,17 +49,21 @@
       font-family: var(--font-sans);
     }
 
+    /* ===== সম্পূর্ণ FIXED উইন্ডো — কোনো স্ক্রল হবে না (উপরে/নিচে/পাশে) ===== */
+    html { height: 100%; overflow: hidden; }
+
     body {
       background-color: var(--bg-black);
       color: var(--accent-white);
-      min-height: 100vh;
-      min-height: 100dvh;
-      overflow-x: hidden;
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+      overscroll-behavior: none;
       max-width: 100vw;
       display: flex;
       justify-content: center;
       align-items: center;
-      padding: 20px;
+      padding: 12px;
       perspective: 1200px;
       background-image: radial-gradient(circle at 30% 30%, rgba(255,255,255,0.02) 0%, transparent 60%),
                         radial-gradient(circle at 70% 80%, rgba(255,255,255,0.01) 0%, transparent 60%);
@@ -70,6 +73,9 @@
     .app-wrapper {
       width: 100%;
       max-width: 520px;
+      max-height: 100%;
+      display: flex;
+      flex-direction: column;
       transform-style: preserve-3d;
       transition: transform 0.1s cubic-bezier(0.23, 1, 0.32, 1);
       will-change: transform;
@@ -78,6 +84,8 @@
     /* ===== CARD 3D with GLOW ===== */
     .app-card {
       width: 100%;
+      flex: 1 1 auto;
+      min-height: 0;
       background: var(--card-bg);
       border: 1px solid var(--card-border);
       border-radius: 28px;
@@ -87,7 +95,10 @@
       transform: translateZ(0) rotateX(0) rotateY(0);
       transition: box-shadow 0.3s ease, border-color 0.3s ease;
       position: relative;
-      overflow: hidden;
+      /* পেজ নয় — কার্ডের ভেতরেই স্ক্রল (উইন্ডো সম্পূর্ণ fixed থাকে) */
+      overflow-x: hidden;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
     }
 
     .app-card::before {
@@ -676,6 +687,7 @@
        পারটিকেল অ্যানিমেশন ও গ্লাস ব্লার সবচেয়ে বেশি CPU/GPU খেয়ে ফেলে,
        তাই অ্যাপে সেগুলো বন্ধ — ওয়েবে আগের মতো সুন্দর থাকবে */
     html.app-mode #fxCanvas{display:none}
+    html.app-mode #installBtn{display:none}
     html.app-mode *{backdrop-filter:none !important;-webkit-backdrop-filter:none !important}
 
     .skel-box{display:none;margin-top:24px}
@@ -816,13 +828,6 @@
       <div class="tool-row">
         <button class="tool-btn" onclick="openList('hist')" title="সাম্প্রতিক খোঁজের তালিকা">🕘 হিস্টরি</button>
         <button class="tool-btn" onclick="openList('fav')" title="পছন্দের ভিডিও">★ পছন্দ</button>
-        <button class="tool-btn" onclick="openQR()" title="QR কোড — ফোনে স্ক্যান করুন">🔗 QR</button>
-        <button class="tool-btn" id="bellBtn" onclick="toggleNotify()" title="ডাউনলোড সম্পন্ন হলে জানাতে চালু করুন">🔔</button>
-        <div class="acc-wrap">
-          <button class="tool-btn" onclick="toggleAcc(event)" title="থিমের রঙ বদলান">🎨</button>
-          <div class="acc-pop" id="accPop"></div>
-        </div>
-        <button class="tool-btn" id="themeBtn" onclick="toggleTheme()" title="ডার্ক / লাইট মোড">🌙</button>
         <button class="tool-btn" id="installBtn" onclick="installApp()" title="অ্যাপটি ফোন/ডেস্কটপে ইনস্টল করুন">⬇️ ইনস্টল</button>
       </div>
 
@@ -892,16 +897,7 @@
     </div>
   </div>
 
-  <!-- ===== QR MODAL (ফোনে স্ক্যান করার জন্য) ===== -->
-  <div class="modal-overlay" id="qrModal" onclick="closeQROnOverlay(event)">
-    <div class="modal-sheet qr-sheet">
-      <div class="drag-handle"></div>
-      <button class="modal-close-btn" onclick="closeQR()">✕</button>
-      <div class="qr-box" id="qrBox"></div>
-      <p class="qr-caption" id="qrCaption">ফোনে স্ক্যান করুন</p>
-      <div class="qr-url" id="qrUrlText"></div>
-    </div>
-  </div>
+  <!-- ===== (QR মডাল রিমুভ করা হয়েছে) ===== -->
 
   <!-- ===== DRAG & DROP OVERLAY ===== -->
   <div class="drop-overlay" id="dropOverlay">
@@ -1100,6 +1096,7 @@
     }
     function buildAccDots() {
       const pop = document.getElementById('accPop');
+      if (!pop) return; // থিম বাটনসহ acc-pop সরানো হয়েছে
       pop.innerHTML = ACCENTS.map((a, i) =>
         `<button class="acc-dot" data-acc="${i}" title="${a[0]}" style="background:linear-gradient(135deg,${a[1]},${a[2]})"></button>`).join('');
       pop.querySelectorAll('.acc-dot').forEach(d => d.addEventListener('click', (e) => {
@@ -1186,7 +1183,7 @@
       applyTheme(isLight ? 'dark' : 'light');
       toast(isLight ? '🌙 ডার্ক মোড চালু' : '☀️ লাইট মোড চালু');
     }
-    applyTheme((() => { try { return localStorage.getItem(LS.theme) || 'dark'; } catch (e) { return 'dark'; } })());
+    applyTheme('dark'); // থিম/কালার বাটন রিমুভ — সবসময় ডার্ক মোড
 
     // --- PWA: service worker রেজিস্টার ---
     if ('serviceWorker' in navigator) {
