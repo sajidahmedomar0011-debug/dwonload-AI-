@@ -1,28 +1,35 @@
 # -*- coding: utf-8 -*-
 """
-Personal Downloader - Server  (সম্পূর্ণ নতুন সংস্করণ)
+Personal Downloader - Server  (সম্পূর্ণ নতুন সংস্করণ ২)
 By SAJID AHMED
 
-Python + Flask + yt-dlp দিয়ে তৈরি। YouTube, Instagram, Facebook, TikTok,
-X(Twitter), Pinterest সহ সব বড় social media প্ল্যাটফর্মের ভিডিও ডাউনলোড।
-কোনো API key লাগে না।
+দুই স্তরের এক্সট্র্যাকশন:
+  ১. yt-dlp  — হাজারো সাইটের জন্য শক্তিশালী এক্সট্র্যাক্টর (কোয়ালিটি তালিকা)
+  ২. ফলব্যাক — yt-dlp ব্যর্থ হলে সরাসরি পেজের HTML থেকে ভিডিও লিঙ্ক তোলে:
+       * সাধারণ: og:video / twitter:player / <video src> / JSON-LD contentUrl
+       * YouTube : ytInitialPlayerResponse (watch + embed পেজ)
+       * Instagram: /embed/ পেজ (লগইন ছাড়াও চলে) + video_url
+       * Facebook : mbasic/m পেজ + browser_native_hd_url / playable_url
+       * TikTok   : hydration JSON (playAddr) + SIGI_STATE
+       * X/Twitter: syndication API (video variants)
+       * সব সাইট : oEmbed দিয়ে টাইটেল + থাম্ব
 
-শুরু করতে:  python main.py
+API (ফ্রন্টএন্ডের সাথে একই contract):
+  GET  / , /manifest.json , /sw.js , /icon-<px>.png , /favicon.ico
+  GET  /api/health
+  POST /api/fetch-video          {url}            → {title, thumb, medias}
+  GET  /api/resolve              ?u&sel&n&conv    → {ok, mode}
+  GET  /api/stream               ?u&sel&n&mode&conv&job
+  GET  /api/status/<job>  ·  GET /api/file/<job>  ·  POST /api/prepare
 
-স্ট্রাকচার:
-  ১. কনফিগারেশন
-  ২. কুকি ব্যবস্থাপনা (YouTube bot-check bypass — কখনো git-এ যায় না)
-  ৩. yt-dlp কোর (অপশন, client-fallback, এক্সট্র্যাকশন)
-  ৪. সার্ভার রুট (স্ট্যাটিক + PWA + health)
-  ৫. /api/fetch-video — কোয়ালিটি তালিকা
-  ৬. জব ব্যবস্থাপনা (prepare/status/file)
-  ৭. স্ট্রিমিং প্রক্সি (resolve/stream — সার্ভারে ফাইল সেভ ছাড়া)
-  ৮. মূল
+শুরু:  python main.py
 """
 
 import base64
 import hashlib
 import html
+import json
+import math
 import os
 import re
 import shutil
@@ -37,8 +44,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-# Windows terminal অনেক সময় cp1252 ব্যবহার করে — শুরুতেই UTF-8 ঠিক করে দিই,
-# না হলে বাংলা/emoji প্রিন্টে UnicodeEncodeError আসে।
+# Windows terminal অনেক সময় cp1252 ব্যবহার করে — শুরুতেই UTF-8 ঠিক করে দিই।
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -53,39 +59,31 @@ from flask import Flask, Response, jsonify, request, send_file, send_from_direct
 # ১. কনফিগারেশন
 # ============================================================
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-
-# সাময়িক ফাইল রাখার জায়গা — উইন্ডোজের লুকানো temp ফোল্ডার। অ্যাপ ফোল্ডারে
-# কোনো downloads ফোল্ডার তৈরি হয় না, তাই ব্যবহারকারী মুছে ফেললেও ক্র্যাশ নয়।
 DL_DIR = os.path.join(tempfile.gettempdir(), "personal-downloader")
 COOKIES_FILE = os.path.join(BASE_DIR, "cookies.txt")
 INDEX_FILE = "index.html"
 PORT = int(os.environ.get("PORT", 3000))
-FILE_TTL = 3600            # ডাউনলোড করা ফাইল কতক্ষণ থাকবে (সেকেন্ড)
+FILE_TTL = 3600
 
-# স্ট্রিমিং (no storage) — resolve করা সোর্স লিঙ্ক সাময়িকভাবে cache-এ রাখা হয়,
-# যাতে SEE/DOWNLOAD চাপার সময় বারবার yt-dlp না চালাতে হয়।
-MEDIA_CACHE = {}             # { sha1_key: {"ts": float, "data": dict} }
-MEDIA_CACHE_TTL = 600        # ১০ মিনিট (CDN লিঙ্ক সাধারণত কয়েক ঘণ্টা চলে)
+MEDIA_CACHE = {}             # resolve করা সোর্স লিঙ্ক cache (১০ মিনিট)
+MEDIA_CACHE_TTL = 600
 CACHE_LOCK = threading.Lock()
-STREAM_CHUNK = 256 * 1024    # একসাথে কত বাইট ইউজারের কাছে পাঠানো হবে
+STREAM_CHUNK = 256 * 1024
+
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+MOBILE_UA = ("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+             "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
 
 HAS_FFMPEG = shutil.which("ffmpeg") is not None
 
 app = Flask(__name__)
-JOBS = {}                    # { job_id: {status, percent, ...} }
+JOBS = {}
 JOBS_LOCK = threading.Lock()
 
 
 # ============================================================
-# ২. কুকি ব্যবস্থাপনা
-# ------------------------------------------------------------
-# YouTube এখন সার্ভার IP থেকে bot-check দেয় — তাই লগইন cookies লাগে।
-# cookies.txt কখনো git-এ কমিট হয় না; Render-এর env (YT_COOKIES_B64)
-# থেকে base64 ডিকোড করে লোড হয়।
-#
-# গুরুত্বপূর্ণ: ডিকোড করা ডেটা আগে যাচাই করা হয় (Netscape ফরম্যাট।)
-# ভুল/বাইনারি garbage হলে সেটি উপেক্ষা করে সার্ভার কুকি ছাড়াই চলে —
-# না হলে yt-dlp প্রতিটি রিকোয়েস্টে "Cookies file must be Netscape" দিয়ে ভেঙে যেত।
+# ২. কুকি ব্যবস্থাপনা (YouTube bot-check bypass — git-এ যায় না)
 # ============================================================
 IMPORTANT_COOKIES = (
     "SID", "HSID", "SAPISID", "__Secure-3PSID",
@@ -94,15 +92,12 @@ IMPORTANT_COOKIES = (
 
 
 def netscape_valid(data):
-    """ডেটা কি সঠিক Netscape cookies.txt সেটা যাচাই করে।
-    প্রতিটি কুকি লাইন: domain\\tflag\\tpath\\tsecure\\texpires\\tname\\tvalue
-    বাইনারি/ভাঙা ডেটায় ফিল্ড সংখ্যা বা printable ASCII মেলে না।
-    """
+    """কুকি ডেটা কি সঠিক Netscape cookies.txt — যাচাই করে।
+    ভাঙা/বাইনারি garbage হলে False (সার্ভার কুকি ছাড়াই চলবে)।"""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return False
-
     count = 0
     for line in text.splitlines():
         s = line.strip()
@@ -111,14 +106,12 @@ def netscape_valid(data):
         if s.startswith("#HttpOnly_"):
             s = s[len("#HttpOnly_"):]
         elif s.startswith("#"):
-            continue                       # মন্তব্য লাইন
+            continue
         parts = s.split("\t")
         if len(parts) != 7:
             return False
-        expires = parts[4]
-        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", expires):
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", parts[4]):
             return False
-        # কুকির value শুধু printable ASCII হতে পারে (binary = garbage)
         if not all(32 <= ord(ch) < 127 for ch in parts[6]):
             return False
         count += 1
@@ -126,10 +119,7 @@ def netscape_valid(data):
 
 
 def load_cookies():
-    """কুকি লোড করে path ফেরত দেয়, না পাইলে None।
-    প্রথমে env (YT_COOKIES_B64), তারপর ডিস্কের cookies.txt — দুটোই
-    যাচাই করেই ব্যবহার হয়, খারাপ হলে না।
-    """
+    """env (YT_COOKIES_B64) থেকে কুকি লোড — যাচাই করেই ব্যবহার হয়।"""
     b64 = os.environ.get("YT_COOKIES_B64", "").strip()
     if b64:
         try:
@@ -139,7 +129,7 @@ def load_cookies():
                     fh.write(raw)
                 print("✅ YouTube cookies লোড হয়েছে (env)", flush=True)
             else:
-                print("⚠️ env cookies অবৈধ ফরম্যাট — উপেক্ষা করা হলো", flush=True)
+                print("⚠️ env cookies অবৈধ ফরম্যাট — উপেক্ষা", flush=True)
         except Exception as exc:
             print("⚠️ env cookies ডিকোড ব্যর্থ:", exc, flush=True)
 
@@ -150,9 +140,11 @@ def load_cookies():
         except OSError:
             raw = b""
         if netscape_valid(raw):
-            names = set(re.findall(r"\t([A-Za-z0-9_\-]+)\t[^\t]*$", raw.decode("utf-8", "replace"), re.M))
+            names = set(re.findall(
+                r"\t([A-Za-z0-9_\-]+)\t[^\t]*$", raw.decode("utf-8", "replace"), re.M))
             found = [c for c in IMPORTANT_COOKIES if c in names]
-            print(f"🍪 cookies ব্যবহার হবে (গুরুত্বপূর্ণ: {', '.join(found) or 'কোনোটি নেই'})", flush=True)
+            print(f"🍪 cookies ব্যবহার হবে ({', '.join(found) or 'কোনোটি নেই'})",
+                  flush=True)
             return COOKIES_FILE
         print("⚠️ cookies.txt অবৈধ — কুকি ছাড়াই চলা হচ্ছে", flush=True)
     return None
@@ -162,33 +154,213 @@ COOKIES = load_cookies()
 
 
 # ============================================================
-# ৩. yt-dlp কোর
+# ৩. HTTP সহায়ক ফাংশন (ফলব্যাক এক্সট্র্যাক্টরের জন্য)
 # ============================================================
 def clean_err(exc):
-    """yt-dlp বা অন্য এরর থেকে পরিষ্কার, পাঠযোগ্য মেসেজ বানায়।"""
+    """এরর থেকে পরিষ্কার, পাঠযোগ্য মেসেজ।"""
     text = re.sub(r"\x1b\[[0-9;]*m", "", str(exc)).strip().splitlines()
     msg = text[-1] if text else "অজানা সমস্যা হয়েছে"
-
-    if "not available" in msg and "youtube" in msg.lower():
-        return (
-            "ইউটিউব ফরম্যাট পাওয়া যাচ্ছে না। টার্মিনালে "
-            "'pip install -U \"yt-dlp[default]\"' চালান এবং Node.js/Deno "
-            "ইনস্টল আছে কিনা দেখুন"
-        )
     if "Netscape" in msg:
         return "কুকি ফাইলে সমস্যা — সার্ভার কুকি ছাড়া চলছে"
     return msg[:220]
 
 
+def http_text(url, referer=None, timeout=20, limit=8_000_000, ua=BROWSER_UA):
+    """ব্রাউজার ছদ্মবেশে পেজ আনে (gzip সহ, redirect অনুসরণ)।"""
+    headers = {
+        "User-Agent": ua,
+        "Accept": "text/html,application/xhtml+xml,application/json,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = resp.read(limit)
+        ctype = resp.headers.get("Content-Type", "")
+    enc = "utf-8"
+    m = re.search(r"charset=([\w\-]+)", ctype, re.I)
+    if m:
+        enc = m.group(1)
+    return data.decode(enc, "replace")
+
+
+def scan_json(text, start):
+    """text[start] থেকে একটি JSON অবজেক্ট/স্ট্রিং পড়ে (balanced, string-safe)।"""
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(text, start)
+        return obj
+    except Exception:
+        return None
+
+
+def unescape_url(u):
+    """JSON/HTML-তে escape করা লিঙ্ক ফিরিয়ে আনে (\\/ \\u0026 \\u002F ...)।"""
+    u = (u.replace("\\/", "/").replace("\\u002F", "/").replace("\\u002f", "/")
+          .replace("\\u0026", "&").replace("\\u003D", "=").replace("\\u003d", "=")
+          .replace("\\u003A", ":").replace("\\u003a", ":")
+          .replace("&amp;", "&").replace("\\/", "/"))
+    return u
+
+
+MEDIA_EXT = ("mp4", "m3u8", "mpd", "webm", "m4a", "mp3", "mov", "mkv")
+DIRECT_RE = re.compile(
+    r"https?://[^\s\"'<>\\]+?\.(?:%s)(?:\?[^\s\"'<>\\]*)?" % "|".join(MEDIA_EXT),
+    re.I)
+
+
+def ext_of(url):
+    """URL থেকে ফাইল এক্সটেনশন (না পেলে None)।"""
+    try:
+        path = urllib.parse.urlparse(url).path.lower()
+    except Exception:
+        return None
+    for e in MEDIA_EXT:
+        if path.endswith("." + e):
+            return e
+    return None
+
+
+def is_direct_media(url):
+    """সরাসরি মিডিয়া লিঙ্ক কিনা (mp4/m3u8/...)।"""
+    e = ext_of(url or "")
+    if e in ("mp4", "m3u8", "mpd", "webm", "m4a", "mp3"):
+        return True
+    try:
+        host = urllib.parse.urlparse(url).netloc.lower()
+    except Exception:
+        return False
+    # Google video stream-এর পাথে এক্সটেনশন থাকে না
+    return "videoplayback" in url or "googlevideo.com" in host
+
+
+def guess_height(url):
+    """URL থেকে রেজোলিউশন অনুমান (720p / _1080 / 1280x720 ...)।"""
+    for pat in (r"(\d{3,4})p\b", r"[/_-](\d{3,4})[_.\-/]",
+                r"(\d{3,4})x(\d{3,4})", r"/(\d{3,4})/"):
+        m = re.search(pat, url, re.I)
+        if m:
+            h = int(m.group(1))
+            if 144 <= h <= 4320:
+                return h
+            if m.lastindex and m.lastindex >= 2:
+                h2 = int(m.group(2))
+                if 144 <= h2 <= 4320:
+                    return h2
+    return 0
+
+
+def norm_links(raw):
+    """লিঙ্ক তালিকা পরিষ্কার করে: ডুপ্লিকেট বাদ, সাজানো, মানসম্পন্ন করা।"""
+    out, seen = [], set()
+    for lk in raw:
+        if isinstance(lk, str):
+            lk = {"url": lk}
+        u = unescape_url((lk.get("url") or "").strip())
+        if not u.startswith("http") or u in seen:
+            continue
+        # মিডিয়া নয় এমন লিঙ্ক বাদ (থাম্ব/স্ক্রিপ্ট/লোগো)
+        if not ext_of(u) and not is_direct_media(u):
+            continue
+        seen.add(u)
+        h = int(lk.get("height") or guess_height(u) or 0)
+        quality = lk.get("quality") or (f"{h}p" if h else "Video")
+        out.append({
+            "url": u,
+            "height": h,
+            "quality": str(quality),
+            "ext": lk.get("ext") or ext_of(u) or "mp4",
+            "force": lk.get("force"),
+        })
+    out.sort(key=lambda x: -x["height"])
+    return out
+
+
+def page_meta(text):
+    """পেজ থেকে (title, thumb) — og:/twitter:/<title>।"""
+    title = None
+    for pat in (r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)',
+                r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:title',
+                r'<meta[^>]+name=["\']twitter:title["\'][^>]+content=["\']([^"\']+)'):
+        m = re.search(pat, text, re.I)
+        if m:
+            title = html.unescape(m.group(1)).strip()
+            break
+    if not title:
+        m = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
+        if m:
+            title = html.unescape(re.sub(r"\s+", " ", m.group(1))).strip()[:120]
+    thumb = None
+    for pat in (r'<meta[^>]+property=["\']og:image(?::secure_url)?["\'][^>]+content=["\']([^"\']+)',
+                r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image'):
+        m = re.search(pat, text, re.I)
+        if m:
+            thumb = unescape_url(m.group(1))
+            break
+    return title, thumb
+
+
+def head_size(url):
+    """CDN HEAD রিকোয়েস্ট করে ফাইল সাইজ (ব্যর্থ হলে 0)।"""
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": BROWSER_UA}, method="HEAD")
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            cl = resp.headers.get("Content-Length") or ""
+            return int(cl) if cl.isdigit() else 0
+    except Exception:
+        return 0
+
+
+# ============================================================
+# ৪. oEmbed — টাইটেল + থাম্ব (সব বড় সাইট সমর্থিত)
+# ============================================================
+OEMBED_SITES = (
+    ("youtube.com", "https://www.youtube.com/oembed?url={u}&format=json"),
+    ("youtu.be", "https://www.youtube.com/oembed?url={u}&format=json"),
+    ("instagram.com", "https://api.instagram.com/oembed?url={u}"),
+    ("facebook.com", "https://www.facebook.com/plugins/video/oembed/?url={u}"),
+    ("fb.watch", "https://www.facebook.com/plugins/video/oembed/?url={u}"),
+    ("tiktok.com", "https://www.tiktok.com/oembed?url={u}"),
+    ("twitter.com", "https://publish.twitter.com/oembed?url={u}"),
+    ("x.com", "https://publish.twitter.com/oembed?url={u}"),
+    ("pinterest.", "https://api.pinterest.com/oembed.json?url={u}"),
+    ("vimeo.com", "https://vimeo.com/api/oembed.json?url={u}"),
+    ("dailymotion.com", "https://api.dailymotion.com/oembed?url={u}&format=json"),
+    ("reddit.com", "https://www.reddit.com/oembed?url={u}"),
+    ("twitch.tv", "https://api.twitch.tv/v5/oembed?url={u}"),
+    ("likee.video", "https://likee.video/oembed?url={u}"),
+)
+
+
+def oembed_meta(url):
+    """oEmbed দিয়ে {title, thumb} — না পেলে None।"""
+    host = urllib.parse.urlparse(url).netloc.lower()
+    for key, tmpl in OEMBED_SITES:
+        if key in host:
+            try:
+                text = http_text(tmpl.format(u=urllib.parse.quote(url, safe="")),
+                                 timeout=10, limit=400_000)
+                data = json.loads(text)
+                return {
+                    "title": data.get("title"),
+                    "thumb": data.get("thumbnail_url") or data.get("thumbnail_url2"),
+                }
+            except Exception:
+                return None
+    return None
+
+
+# ============================================================
+# ৫. yt-dlp কোর (প্রাথমিক এক্সট্র্যাক্টর)
+# ============================================================
 def base_opts():
-    """yt-dlp-র সাধারণ অপশন সেট করে।"""
     opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "socket_timeout": 30,
     }
-    # JS runtime (Node/Deno) থাকলে চালু — না থাকলেও বেশিরভাগ সাইট চলে
     if shutil.which("node") or shutil.which("deno"):
         opts["js_runtimes"] = {"deno": {}, "node": {}}
         opts["remote_components"] = ["ejs:github"]
@@ -198,59 +370,54 @@ def base_opts():
 
 
 def build_attempts(url, selector):
-    """কোন কোন কৌশলে চেষ্টা করা হবে — সেই তালিকা তৈরি করে।
-    YouTube এখন ডিফল্ট client-এ bot-check দেয় ("Sign in to confirm you're
-    not a bot" / "Failed to extract any player response") — তাই android_creator
-    দিয়ে শুরু (লগইন ছাড়াও কাজ করে + পূর্ণ ফরম্যাট দেয়), তারপর ডিফল্ট,
-    তারপর বাকি client গুলো। প্রতিটি ধাপ ব্যর্থ হলে পরেরটা চালু হয়।
-    """
+    """কোন কোন কৌশলে চেষ্টা করা হবে — (extractor, client, format)।"""
     generic = "bestvideo*+bestaudio/best" if HAS_FFMPEG else "best"
-
+    attempts = []
     if "youtu" in url:
-        attempts = [
-            (["android_creator"], selector),
-            (["android_creator"], generic),
-            (None, selector),
-            (None, generic),
-            (["android_vr"], generic),
-            (["tv", "web_safari"], generic),
-            (["ios"], generic),
-            (["mweb"], generic),
-        ]
+        for client in ([["android_creator"], None, ["web_embedded"], ["android_vr"],
+                        ["tv", "web_safari"], ["ios"], ["mweb"]]):
+            attempts.append(("youtube", client, selector))
+            attempts.append(("youtube", client, generic))
+    elif "vimeo" in url:
+        # ডিফল্ট web client লগইন চায় → html5/ios/android দিয়ে চলে
+        for client in (None, ["html5"], ["ios"], ["android"]):
+            attempts.append(("vimeo", client, selector))
+            attempts.append(("vimeo", client, generic))
     else:
-        attempts = [(None, selector), (None, generic)]
+        attempts.append((None, None, selector))
+        attempts.append((None, None, generic))
 
-    # selector ও generic এক হলে ডুপ্লিকেট এড়াই
     seen, uniq = set(), []
-    for client, fmt in attempts:
-        key = (tuple(client) if client else None, fmt)
+    for site, client, fmt in attempts:
+        key = (site, tuple(client) if client else None, fmt)
         if key not in seen:
             seen.add(key)
-            uniq.append((client, fmt))
+            uniq.append((site, client, fmt))
     return uniq
 
 
 def attempt_opts(url, selector, for_download=False, **extra):
-    """প্রতিটি চেষ্টার জন্য একটি করে yt-dlp অপশন তৈরি করে (জেনারেটর)।"""
-    for client, fmt in build_attempts(url, selector):
+    for site, client, fmt in build_attempts(url, selector):
         opts = {**base_opts(), "format": fmt}
         if not for_download:
             opts["skip_download"] = True
         opts.update(extra)
-        if client:
-            opts["extractor_args"] = {"youtube": {"player_client": client}}
+        if client and site:
+            opts["extractor_args"] = {site: {"player_client": client}}
         yield opts
 
 
 def _client_label(opts):
-    """লগে কোন client ব্যবহার হলো সেটা ছোট করে দেখায়।"""
     args = opts.get("extractor_args") or {}
-    clients = (args.get("youtube") or {}).get("player_client")
-    return "+".join(clients) if clients else "default"
+    for _site, cfg in (args or {}).items():
+        clients = (cfg or {}).get("player_client")
+        if clients:
+            return "+".join(clients)
+    return "default"
 
 
 def extract(url, selector, label="Fetch", **extra):
-    """সব client চেষ্টা করে ভিডিওর তথ্য বের করে; সব ব্যর্থ হলে শেষ এরর ফেলে দেয়।"""
+    """yt-dlp দিয়ে সব client চেষ্টা করে; সব ব্যর্থ হলে শেষ এরর ফেলে দেয়।"""
     last_error = None
     for opts in attempt_opts(url, selector, **extra):
         try:
@@ -258,26 +425,24 @@ def extract(url, selector, label="Fetch", **extra):
                 return ydl.extract_info(url, download=False)
         except Exception as exc:
             last_error = exc
-            print(f"[{label}] client={_client_label(opts)} -> {clean_err(exc)}", flush=True)
+            print(f"[{label}] client={_client_label(opts)} -> {clean_err(exc)}",
+                  flush=True)
     raise last_error or RuntimeError("লিঙ্ক পড়া যায়নি")
 
 
 def first_entry(info):
-    """প্লেলিস্ট হলে প্রথম ভিডিওটি বের করে দেয়।"""
     if info and info.get("entries"):
         return next((e for e in info["entries"] if e), None)
     return info
 
 
 def safe_name(text, fallback="video"):
-    """ফাইলনামে ব্যবহারযোগ্য নিরাপদ নাম তৈরি করে।"""
     text = re.sub(r"[^\wঀ-৿\- ]+", "", text or "").strip()
     text = re.sub(r"\s+", "_", text)[:50]
     return text or fallback
 
 
 def find_free_port(preferred):
-    """পছন্দের পোর্ট ব্যর্থ হলে বিকল্পগুলোর মধ্যে ফাঁকা পোর্ট খোঁজে।"""
     for port in [preferred, 3001, 5000, 8080, 8000, 8888, 5050, 4000, 9000]:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
@@ -291,7 +456,486 @@ def find_free_port(preferred):
 
 
 # ============================================================
-# ৪. সার্ভার রুট — স্ট্যাটিক ফাইল ও PWA
+# ৬. ফলব্যাক এক্সট্র্যাক্টর — yt-dlp ছাড়া সরাসরি পেজ থেকে
+# ============================================================
+def links_from_text(text):
+    """যেকোনো HTML/JS থেকে সরাসরি মিডিয়া লিঙ্ক খোঁজে।"""
+    raw = []
+    # og:video / twitter:player:stream মেটা
+    for m in re.finditer(
+            r"<meta[^>]+(?:property|name)=[\"'](?:og:video(?::secure_url|:url)?|"
+            r"twitter:player:stream|video)[\"'][^>]+content=[\"']([^\"']+)[\"']",
+            text, re.I):
+        raw.append(m.group(1))
+    for m in re.finditer(
+            r"<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+(?:property|name)=[\"']"
+            r"(?:og:video(?::secure_url|:url)?|twitter:player:stream)[\"']",
+            text, re.I):
+        raw.append(m.group(1))
+    # <video src> / <source src>
+    for m in re.finditer(r"<(?:video|source)[^>]+src=[\"']([^\"']+)[\"']", text, re.I):
+        raw.append(m.group(1))
+    # JSON-LD contentUrl
+    for m in re.finditer(r"[\"']contentUrl[\"']\s*:\s*[\"']([^\"']+)[\"']", text):
+        raw.append(m.group(1))
+    # সাইট-নির্দিষ্ট কী (Instagram/Facebook/TikTok/Pinterest ...)
+    for m in re.finditer(
+            r"[\"'](?:video_url|videoUrl|video_url_list|playAddr|downloadAddr|"
+            r"browser_native_hd_url|browser_native_sd_url|playable_url|"
+            r"playableUrl|download_url|videoSource|srcNoWatermark)[\"']\s*:\s*"
+            r"[\"']([^\"']+)[\"']", text):
+        raw.append(m.group(1))
+    # সাধারণ সব mp4/m3u8 লিঙ্ক
+    raw.extend(DIRECT_RE.findall(text))
+    return norm_links([{"url": u} for u in raw])
+
+
+# ---------- YouTube ----------
+def extract_youtube(url):
+    """ytInitialPlayerResponse পড়ে (watch → m.youtube → embed)।"""
+    vid = None
+    m = re.search(r"(?:youtu\.be/|[?&]v=|shorts/|embed/|live/)([A-Za-z0-9_\-]{6,})",
+                  url)
+    if m:
+        vid = m.group(1)
+    pages = []
+    if vid:
+        pages = [
+            f"https://www.youtube.com/watch?v={vid}",
+            f"https://m.youtube.com/watch?v={vid}",
+            f"https://www.youtube.com/embed/{vid}",
+        ]
+    else:
+        pages = [url]
+
+    for page in pages:
+        try:
+            text = http_text(page, referer="https://www.youtube.com/", timeout=18)
+        except Exception:
+            continue
+
+        obj = None
+        for m2 in re.finditer(
+                r"(?:ytInitialPlayerResponse|window\[['\"]ytInitialPlayerResponse['\"]\])"
+                r"\s*=\s*", text):
+            pos = m2.end()
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+            if pos < len(text) and text[pos] in "{[":
+                obj = scan_json(text, pos)
+                if obj:
+                    break
+        if not obj:
+            m2 = re.search(r"[\"']playerResponse[\"']\s*:\s*[\"']", text)
+            if m2:
+                val = scan_json(text, m2.end() - 1)
+                if isinstance(val, str):
+                    try:
+                        obj = json.loads(val)
+                    except Exception:
+                        obj = None
+        if not isinstance(obj, dict):
+            continue
+
+        sd = obj.get("streamingData") or {}
+        combined, adaptive = [], []
+        for f in (sd.get("formats") or []):
+            u = f.get("url")
+            if u:
+                combined.append({"url": u, "height": f.get("height") or 0,
+                                 "ext": f.get("ext") or ext_of(u) or "mp4"})
+        for f in (sd.get("adaptiveFormats") or []):
+            u = f.get("url")
+            if u and f.get("vcodec") not in (None, "none"):
+                adaptive.append({"url": u, "height": f.get("height") or 0,
+                                 "ext": f.get("ext") or ext_of(u) or "mp4"})
+        if sd.get("hlsUrl"):
+            adaptive.append({"url": sd["hlsUrl"], "height": 0,
+                             "quality": "HLS", "ext": "m3u8"})
+
+        links = norm_links(combined + adaptive)
+        if links:
+            vd = obj.get("videoDetails") or {}
+            title = vd.get("title")
+            thumb = None
+            thumbs = ((vd.get("thumbnail") or {}).get("thumbnails") or [])
+            if thumbs:
+                thumb = thumbs[-1].get("url")
+            return {"title": title, "thumb": thumb, "links": links}
+    return None
+
+
+# ---------- Instagram ----------
+def extract_instagram(url):
+    m = re.search(r"/(?:p|reel|reels|tv)/([A-Za-z0-9_\-]+)", url)
+    if not m:
+        return None
+    code = m.group(1)
+    pages = [
+        f"https://www.instagram.com/p/{code}/embed/captioned/",
+        f"https://www.instagram.com/reel/{code}/embed/",
+        url,
+    ]
+    for page in pages:
+        try:
+            text = http_text(page, referer="https://www.instagram.com/",
+                             timeout=16)
+        except Exception:
+            continue
+        links = links_from_text(text)
+        if links:
+            title, thumb = page_meta(text)
+            if not title:
+                m2 = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
+                if m2:
+                    title = html.unescape(re.sub(r"\s+", " ", m2.group(1))).strip()
+            return {"title": title, "thumb": thumb, "links": links}
+    return None
+
+
+# ---------- Facebook ----------
+def extract_facebook(url):
+    pages = [url]
+    for old in ("https://www.facebook.com", "https://m.facebook.com",
+                "https://web.facebook.com"):
+        if url.startswith(old):
+            rest = url[len(old):]
+            pages += [f"https://mbasic.facebook.com{rest}",
+                      f"https://m.facebook.com{rest}"]
+            break
+    for page in pages:
+        for ua in (BROWSER_UA, MOBILE_UA):
+            try:
+                text = http_text(page, referer="https://www.facebook.com/",
+                                 timeout=16, ua=ua)
+            except Exception:
+                continue
+            links = links_from_text(text)
+            if links:
+                title, thumb = page_meta(text)
+                return {"title": title, "thumb": thumb, "links": links}
+    return None
+
+
+# ---------- TikTok ----------
+def extract_tiktok(url):
+    try:
+        text = http_text(url, referer="https://www.tiktok.com/", timeout=16)
+    except Exception:
+        return None
+
+    # আধুনিক hydration JSON
+    m = re.search(
+        r"__UNIVERSAL_DATA_FOR_HYDRATION__[^>]*>(\{.*?\})</script>", text, re.S)
+    if m:
+        try:
+            data = json.loads(m.group(1))
+            scope = data.get("__DEFAULT_SCOPE__") or {}
+            detail = (scope.get("webapp.video-detail") or {})
+            item = ((detail.get("itemInfo") or {}).get("itemStruct") or {})
+            video = item.get("video") or {}
+            raw = []
+            for key in ("playAddr", "downloadAddr"):
+                if video.get(key):
+                    raw.append({"url": video[key]})
+            for fmt in (video.get("bitrateInfo") or []):
+                u = ((fmt.get("PlayAddr") or {}).get("UrlList") or [None])[0]
+                if u:
+                    raw.append({"url": u})
+            links = norm_links(raw)
+            if links:
+                title = ((item.get("desc") or "") or None)
+                thumb = None
+                imgs = item.get("cover") or {}
+                if isinstance(imgs, dict):
+                    thumb = imgs.get("urlList") and imgs["urlList"][0]
+                return {"title": title, "thumb": thumb, "links": links}
+        except Exception:
+            pass
+
+    # পুরনো SIGI_STATE
+    m = re.search(r"<script[^>]*id=[\"']SIGI_STATE[\"'][^>]*>(\{.*?\})</script>",
+                  text, re.S)
+    if m:
+        try:
+            data = json.loads(m.group(1))
+            items = (data.get("ItemModule") or {})
+            for _k, v in items.items():
+                video = v.get("video") or {}
+                raw = []
+                for key in ("playAddr", "downloadAddr", "noWatermark"):
+                    if video.get(key):
+                        raw.append({"url": video[key]})
+                links = norm_links(raw)
+                if links:
+                    return {"title": v.get("desc"), "thumb": None, "links": links}
+        except Exception:
+            pass
+
+    links = links_from_text(text)
+    if links:
+        title, thumb = page_meta(text)
+        return {"title": title, "thumb": thumb, "links": links}
+    return None
+
+
+# ---------- X / Twitter ----------
+def _b36(num):
+    """JS Number.toString(36) — সমতুল্য (ভিন্ন ভাষা, একই ফল)।"""
+    chars = "0123456789abcdefghijklmnopqrstuvwxyz"
+    i, frac = int(num), num - int(num)
+    int_part = "0" if i == 0 else ""
+    while i > 0:
+        i, r = divmod(i, 36)
+        int_part = chars[r] + int_part
+    out = int_part
+    for _ in range(12):
+        frac *= 36
+        d = int(frac)
+        out += chars[d]
+        frac -= d
+    return out
+
+
+def extract_twitter(url):
+    m = re.search(r"(?:twitter|x)\.com/[^/]+/status/(\d+)", url)
+    if not m:
+        return None
+    sid = m.group(1)
+    try:
+        token = re.sub(r"(0+|\.)", "", _b36((int(sid) / 1e15) * math.pi))
+        api = (f"https://cdn.syndication.twimg.com/tweet-result"
+               f"?id={sid}&token={token}")
+        data = json.loads(http_text(api, referer="https://twitter.com/",
+                                    timeout=14, limit=3_000_000))
+    except Exception:
+        data = None
+
+    raw, title, thumb = [], None, None
+    if isinstance(data, dict):
+        title = data.get("text")
+        photos = data.get("photos") or []
+        if photos:
+            thumb = photos[0].get("url")
+        media = data.get("mediaDetails") or data.get("media") or []
+        for item in media:
+            if item.get("type") not in ("video", "animated_gif"):
+                continue
+            for v in (item.get("video_info") or {}).get("variants") or []:
+                if v.get("url"):
+                    raw.append({"url": v["url"],
+                                "ext": "mp4" if v.get("content_type") == "video/mp4"
+                                else None})
+        video = data.get("video") or {}
+        for v in video.get("variants") or []:
+            if v.get("src"):
+                raw.append({"url": v["src"]})
+
+    links = norm_links(raw)
+    if links:
+        return {"title": title, "thumb": thumb, "links": links}
+
+    # পেজ থেকে চূড়ান্ত চেষ্টা
+    try:
+        text = http_text(url, referer="https://twitter.com/", timeout=14)
+        links = links_from_text(text)
+        if links:
+            t, th = page_meta(text)
+            return {"title": t or title, "thumb": th or thumb, "links": links}
+    except Exception:
+        pass
+    return None
+
+
+# ---------- Vimeo ----------
+def extract_vimeo(url):
+    """Vimeo player-config API — লগইন ছাড়াই progressive mp4 পাওয়া যায়।"""
+    m = re.search(r"vimeo\.com/(?:video/)?(\d+)", url)
+    if not m:
+        return None
+    vid = m.group(1)
+    apis = [f"https://player.vimeo.com/video/{vid}/config",
+            f"https://vimeo.com/api/oembed.json?url=https%3A//vimeo.com/{vid}"]
+    for api in apis:
+        try:
+            data = json.loads(http_text(api, referer="https://vimeo.com/",
+                                        timeout=14, limit=4_000_000))
+        except Exception:
+            continue
+        raw = []
+        prog = ((data.get("request") or {}).get("files") or {}).get("progressive")
+        if isinstance(prog, list):
+            for p in prog:
+                if isinstance(p, dict) and p.get("url"):
+                    raw.append({"url": p["url"],
+                                "height": p.get("height") or 0,
+                                "quality": p.get("quality")})
+        if not raw and data.get("url"):          # oEmbed ফলে media_url থাকলে
+            raw.append({"url": data.get("url")})
+        links = norm_links(raw)
+        if links:
+            clip = data.get("clip") or {}
+            title = clip.get("name") or data.get("title")
+            thumb = None
+            pics = (clip.get("pictures") or {}).get("sizes") or []
+            if pics:
+                thumb = pics[-1].get("link")
+            if not thumb:
+                thumb = data.get("thumbnail_url")
+            return {"title": title, "thumb": thumb, "links": links}
+
+    # শেষ চেষ্টা: ওয়াচ পেজ থেকে
+    try:
+        text = http_text(url, referer="https://vimeo.com/", timeout=14)
+    except Exception:
+        return None
+    links = links_from_text(text)
+    if links:
+        title, thumb = page_meta(text)
+        return {"title": title, "thumb": thumb, "links": links}
+    return None
+
+
+# ---------- Dailymotion ----------
+def extract_dailymotion(url):
+    m = re.search(r"dailymotion\.com/(?:video|embed/video)/([\w]+)", url)
+    if not m:
+        return None
+    vid = m.group(1)
+    pages = [
+        f"https://www.dailymotion.com/player/metadata/video/{vid}",
+        f"https://www.dailymotion.com/embed/video/{vid}",
+        url,
+    ]
+    for page in pages:
+        try:
+            text = http_text(page, referer="https://www.dailymotion.com/",
+                             timeout=14, limit=5_000_000)
+        except Exception:
+            continue
+        # player metadata JSON: qualities → [{url, type}]
+        try:
+            data = json.loads(text)
+            raw = []
+            for _q, arr in (data.get("qualities") or {}).items():
+                for it in (arr or []):
+                    if isinstance(it, dict) and it.get("url"):
+                        raw.append({"url": it["url"]})
+                    elif isinstance(it, str) and it.startswith("http"):
+                        raw.append({"url": it})
+            links = norm_links(raw)
+            if links:
+                return {"title": data.get("title"),
+                        "thumb": data.get("poster") or data.get("thumbnail_url"),
+                        "links": links}
+        except Exception:
+            pass
+        links = links_from_text(text)
+        if links:
+            title, thumb = page_meta(text)
+            return {"title": title, "thumb": thumb, "links": links}
+    return None
+
+
+# ---------- সাধারণ (যেকোনো সাইট) ----------
+def extract_generic(url):
+    """og:video / <video> / JSON-LD / সরাসরি mp4 লিঙ্ক।"""
+    try:
+        text = http_text(url, timeout=18)
+    except Exception:
+        return None
+    links = links_from_text(text)
+    if not links:
+        # পেজে iframe/player লিঙ্ক থাকলে সেই প্লেয়ার পেজও খতিয়ে দেখি
+        for pat, fn in ((r"https?://player\.vimeo\.com/video/\d+[^\s\"'<>]*",
+                         extract_vimeo),
+                        (r"https?://www\.dailymotion\.com/embed/video/[\w]+"
+                         r"[^\s\"'<>]*", extract_dailymotion)):
+            m = re.search(pat, text)
+            if m:
+                try:
+                    sub = fn(m.group(0))
+                except Exception:
+                    sub = None
+                if sub and sub.get("links"):
+                    title, thumb = page_meta(text)
+                    return {"title": sub.get("title") or title,
+                            "thumb": sub.get("thumb") or thumb,
+                            "links": sub["links"]}
+        return None
+    title, thumb = page_meta(text)
+    return {"title": title, "thumb": thumb, "links": links}
+
+
+SITE_EXTRACTORS = (
+    ("youtube.com", extract_youtube),
+    ("youtu.be", extract_youtube),
+    ("instagram.com", extract_instagram),
+    ("facebook.com", extract_facebook),
+    ("fb.watch", extract_facebook),
+    ("tiktok.com", extract_tiktok),
+    ("twitter.com", extract_twitter),
+    ("x.com", extract_twitter),
+    ("vimeo.com", extract_vimeo),
+    ("dailymotion.com", extract_dailymotion),
+)
+
+
+def fallback_extract(url):
+    """yt-dlp ব্যর্থ হলে সাইট-ভিত্তিক ফলব্যাক চালায়।
+    ফলাফল: {"title", "thumb", "links":[{url,height,quality,ext}]} বা None।"""
+    host = urllib.parse.urlparse(url).netloc.lower()
+
+    for key, fn in SITE_EXTRACTORS:
+        if host == key or host.endswith("." + key):
+            try:
+                result = fn(url)
+            except Exception as exc:
+                print(f"[Fallback:{key}] {clean_err(exc)}", flush=True)
+                result = None
+            if result and result.get("links"):
+                print(f"[Fallback:{key}] {len(result['links'])}টি লিঙ্ক পাওয়া গেছে",
+                      flush=True)
+                return result
+
+    # সাধারণ সব সাইট
+    try:
+        result = extract_generic(url)
+    except Exception as exc:
+        print(f"[Fallback:generic] {clean_err(exc)}", flush=True)
+        result = None
+    if result and result.get("links"):
+        print(f"[Fallback:generic] {len(result['links'])}টি লিঙ্ক পাওয়া গেছে",
+              flush=True)
+        return result
+
+    # শেষ সহায়তা: oEmbed দিয়ে অন্তত টাইটেল/থাম্ব
+    meta = oembed_meta(url)
+    if meta:
+        return {"title": meta.get("title"), "thumb": meta.get("thumb"), "links": []}
+    return None
+
+
+def _pick_link(links, selector="best"):
+    """selector অনুযায়ী সেরা লিঙ্ক বেছে নেয় (height=1080 মিল খোঁজে)।"""
+    if not links:
+        return None
+    want = None
+    m = re.search(r"height=(\d+)", selector or "")
+    if m:
+        want = int(m.group(1))
+    if want:
+        for lk in links:
+            if lk.get("height") == want:
+                return lk
+        for lk in links:
+            if lk.get("height") and lk["height"] <= want:
+                return lk
+    return links[0]
+
+
+# ============================================================
+# ৭. সার্ভার রুট — স্ট্যাটিক + PWA + health
 # ============================================================
 @app.get("/")
 def home():
@@ -329,7 +973,6 @@ def pwa_icon(px):
 
 @app.get("/api/health")
 def health():
-    """সার্ভার ও ডিপেন্ডেন্সির অবস্থা দেখায়।"""
     return jsonify(
         ok=True,
         ffmpeg=HAS_FFMPEG,
@@ -337,12 +980,118 @@ def health():
         node=bool(shutil.which("node")),
         deno=bool(shutil.which("deno")),
         cookies=bool(COOKIES),
+        fallback=True,
+        sites=["youtube", "instagram", "facebook", "tiktok", "x",
+               "vimeo", "dailymotion", "reddit", "pinterest", "others"],
     )
 
 
 # ============================================================
-# ৫. /api/fetch-video — লিঙ্ক বিশ্লেষণ → কোয়ালিটির তালিকা
+# ৮. /api/fetch-video — কোয়ালিটির তালিকা
 # ============================================================
+def medias_from_info(info, url):
+    """yt-dlp-র formats থেকে কোয়ালিটি তালিকা বানায়।"""
+    fmts = info.get("formats") or []
+    has_video = lambda f: f.get("vcodec") not in (None, "none")
+    has_audio = lambda f: f.get("acodec") not in (None, "none")
+    fsize = lambda f: f.get("filesize") or f.get("filesize_approx") or 0
+
+    best_combined, best_video, best_audio = {}, {}, 0
+    for f in fmts:
+        size = fsize(f)
+        if not size:
+            continue
+        if has_video(f) and has_audio(f) and f.get("height"):
+            best_combined[f["height"]] = max(best_combined.get(f["height"], 0), size)
+        elif has_video(f) and f.get("height"):
+            best_video[f["height"]] = max(best_video.get(f["height"], 0), size)
+        elif has_audio(f):
+            best_audio = max(best_audio, size)
+
+    def size_for(h):
+        merged = (best_video[h] + best_audio) if best_video.get(h) else 0
+        return max(best_combined.get(h, 0), merged)
+
+    if HAS_FFMPEG:
+        heights = {f["height"] for f in fmts if f.get("height") and has_video(f)}
+    else:
+        heights = {f["height"] for f in fmts
+                   if f.get("height") and has_video(f) and has_audio(f)}
+
+    medias = []
+    for h in sorted(heights, reverse=True):
+        if HAS_FFMPEG:
+            selector = (f"bestvideo[height={h}]+bestaudio/best[height={h}]/"
+                        f"best[height<={h}]/best")
+        else:
+            selector = f"best[height<={h}][acodec!=none]/best[height<={h}]/best"
+        medias.append({
+            "url": url, "quality": f"{h}p", "extension": "mp4",
+            "selector": selector, "size": size_for(h),
+        })
+
+    if not medias:
+        # সরাসরি লিঙ্ক থাকলে (generic extractor) সেটাই দিই
+        direct = info.get("url")
+        if direct and is_direct_media(direct):
+            medias.append({
+                "url": direct, "quality": "Video",
+                "extension": ext_of(direct) or "mp4",
+                "selector": "direct",
+                "size": info.get("filesize") or info.get("filesize_approx") or 0,
+            })
+        else:
+            medias.append({"url": url, "quality": "Best", "extension": "mp4",
+                           "selector": "best", "size": 0})
+
+    if any(has_audio(f) for f in fmts) or fmts == []:
+        if medias and medias[-1]["extension"] in ("mp4", "m4a"):
+            medias.append({
+                "url": url, "quality": "Audio", "extension": "m4a",
+                "selector": "bestaudio[ext=m4a]/bestaudio/best",
+                "size": best_audio,
+            })
+            if HAS_FFMPEG:
+                medias.append({
+                    "url": url, "quality": "MP3", "extension": "mp3",
+                    "selector": "bestaudio[ext=m4a]/bestaudio/best",
+                    "conv": "mp3", "size": best_audio,
+                })
+    return medias
+
+
+def medias_from_links(links, probe=True):
+    """ফলব্যাকের সরাসরি লিঙ্ক থেকে কোয়ালিটি তালিকা।"""
+    medias, seen = [], set()
+    for lk in links:
+        if lk["quality"] in seen:
+            continue
+        seen.add(lk["quality"])
+        medias.append({
+            "url": lk["url"],
+            "quality": lk["quality"],
+            "extension": lk["ext"],
+            "selector": "direct",
+            "size": lk.get("size") or 0,
+        })
+    if not medias:
+        return []
+
+    if probe:  # সাইজ জানার জন্য সর্বোচ্চ ৩টি HEAD
+        for m in medias[:3]:
+            if not m["size"]:
+                m["size"] = head_size(m["url"])
+
+    if HAS_FFMPEG:
+        base = next((m for m in medias
+                     if m["extension"] in ("mp4", "m4a", "m3u8", "webm")), medias[0])
+        medias.append({
+            "url": base["url"], "quality": "MP3", "extension": "mp3",
+            "selector": "direct", "conv": "mp3", "size": 0,
+        })
+    return medias
+
+
 @app.post("/api/fetch-video")
 def fetch_video():
     payload = request.get_json(silent=True) or {}
@@ -351,99 +1100,57 @@ def fetch_video():
     if not url:
         return jsonify(error="URL প্রদান করুন!"), 400
     if not re.match(r"^https?://", url, re.I):
-        return jsonify(error="সঠিক লিংক দিন (http/https দিয়ে শুরু হতে হবে)"), 400
+        return jsonify(error="সঠিক লিঙ্ক দিন (http/https দিয়ে শুরু হতে হবে)"), 400
 
+    # ধাপ ১: yt-dlp
+    info = None
     try:
         info = first_entry(extract(url, "best", label="Fetch"))
-        if not info:
-            return jsonify(error="কোনো ভিডিও পাওয়া যায়নি"), 404
-
-        fmts = info.get("formats") or []
-        has_video = lambda f: f.get("vcodec") not in (None, "none")
-        has_audio = lambda f: f.get("acodec") not in (None, "none")
-        fsize = lambda f: f.get("filesize") or f.get("filesize_approx") or 0
-
-        # প্রতিটি কোয়ালিটির আনুমানিক সাইজ — ডাউনলোডের আগেই ইউজার দেখতে পায়
-        best_combined, best_video, best_audio = {}, {}, 0
-        for f in fmts:
-            size = fsize(f)
-            if not size:
-                continue
-            if has_video(f) and has_audio(f) and f.get("height"):
-                best_combined[f["height"]] = max(best_combined.get(f["height"], 0), size)
-            elif has_video(f) and f.get("height"):
-                best_video[f["height"]] = max(best_video.get(f["height"], 0), size)
-            elif has_audio(f):
-                best_audio = max(best_audio, size)
-
-        def size_for(h):
-            merged = (best_video[h] + best_audio) if best_video.get(h) else 0
-            return max(best_combined.get(h, 0), merged)
-
-        # ffmpeg না থাকলে শুধু অডিও-সহ ফরম্যাটই দেখাবে
-        if HAS_FFMPEG:
-            heights = {f["height"] for f in fmts if f.get("height") and has_video(f)}
-        else:
-            heights = {
-                f["height"] for f in fmts
-                if f.get("height") and has_video(f) and has_audio(f)
-            }
-
-        medias = []
-        for h in sorted(heights, reverse=True):
-            if HAS_FFMPEG:
-                selector = (
-                    f"bestvideo[height={h}]+bestaudio/best[height={h}]/"
-                    f"best[height<={h}]/best"
-                )
-            else:
-                selector = f"best[height<={h}][acodec!=none]/best[height<={h}]/best"
-            medias.append({
-                "url": url,
-                "quality": f"{h}p",
-                "extension": "mp4",
-                "selector": selector,
-                "size": size_for(h),
-            })
-
-        if not medias:
-            medias.append({
-                "url": url, "quality": "Best",
-                "extension": "mp4", "selector": "best", "size": 0,
-            })
-
-        if any(has_audio(f) for f in fmts):
-            medias.append({
-                "url": url, "quality": "Audio", "extension": "m4a",
-                "selector": "bestaudio[ext=m4a]/bestaudio/best",
-                "size": best_audio,
-            })
-            # MP3 — সরাসরি অডিও কনভার্ট (ffmpeg পাইপে, সার্ভারে ফাইল সেভ ছাড়া)
-            if HAS_FFMPEG:
-                medias.append({
-                    "url": url, "quality": "MP3", "extension": "mp3",
-                    "selector": "bestaudio[ext=m4a]/bestaudio/best",
-                    "conv": "mp3", "size": best_audio,
-                })
-
-        return jsonify(
-            title=info.get("title") or "ডাউনলোড রেডি!",
-            thumb=info.get("thumbnail"),
-            medias=medias,
-        )
-
     except Exception as exc:
-        print("[Fetch Error]", exc, flush=True)
-        return jsonify(error=clean_err(exc)), 502
+        print("[Fetch] yt-dlp ব্যর্থ ->", clean_err(exc), flush=True)
+
+    if info:
+        medias = medias_from_info(info, url)
+        if medias:
+            return jsonify(
+                title=info.get("title") or "ডাউনলোড রেডি!",
+                thumb=info.get("thumbnail"),
+                medias=medias,
+            )
+
+    # ধাপ ২: ফলব্যাক (সরাসরি পেজ বিশ্লেষণ)
+    result = fallback_extract(url)
+    if result and result.get("links"):
+        medias = medias_from_links(result["links"])
+        if medias:
+            title = result.get("title")
+            thumb = result.get("thumb")
+            if not title or not thumb:
+                meta = oembed_meta(url) or {}
+                title = title or meta.get("title")
+                thumb = thumb or meta.get("thumb")
+            return jsonify(
+                title=title or "ডাউনলোড রেডি!",
+                thumb=thumb,
+                medias=medias,
+            )
+
+    if result and not result.get("links"):
+        # শুধু মেটা পাওয়া গেছে — ভিডিও পাওয়া যায়নি
+        return jsonify(
+            error="ভিডিওর লিঙ্ক বের করা গেল না — ভিডিওটি প্রাইভেট/লগইন-আসক্ত "
+                  "হতে পারে, অন্য লিঙ্ক দিয়ে চেষ্টা করুন",
+            title=result.get("title"), thumb=result.get("thumb"),
+        ), 502
+
+    return jsonify(error="এই লিঙ্ক থেকে ভিডিও বের করা যায়নি — লিঙ্কটি সঠিক "
+                        "কিনা দেখুন অথবা অন্য সাইটের লিঙ্ক দিন"), 502
 
 
 # ============================================================
-# ৬. জব ব্যবস্থাপনা — সার্ভারে ডাউনলোড (ব্যাকগ্রাউন্ড থ্রেড) + প্রগ্রেস
+# ৯. জব ব্যবস্থাপনা — সার্ভারে ডাউনলোড + প্রগ্রেস
 # ============================================================
 def ensure_dl_dir():
-    """downloads ফোল্ডার আছে কিনা দেখে, না থাকলে তৈরি করে।
-    ফোল্ডার মুছে গেলে বা সরানো হলে সার্ভার ক্র্যাশ না করে এটাই বাঁচায়।
-    """
     try:
         os.makedirs(DL_DIR, exist_ok=True)
         return True
@@ -453,7 +1160,6 @@ def ensure_dl_dir():
 
 
 def cleanup_old_files():
-    """FILE_TTL আগের ডাউনলোড করা ফাইল মুছে ফেলে।"""
     if not ensure_dl_dir():
         return
     now = time.time()
@@ -472,7 +1178,6 @@ def cleanup_old_files():
 
 
 def _job_set(job_id, **fields):
-    """stream চলাকালীন প্রগ্রেস আপডেট করে (thread-safe)।"""
     if not job_id:
         return
     with JOBS_LOCK:
@@ -482,7 +1187,6 @@ def _job_set(job_id, **fields):
 
 
 def _job_fail(job_id, err):
-    """বন্ধ হলে বা এরর হলে জবটি error দেখায় (done হলে আর ছুঁয় না)।"""
     if not job_id:
         return
     with JOBS_LOCK:
@@ -492,7 +1196,6 @@ def _job_fail(job_id, err):
 
 
 def prune_jobs():
-    """FILE_TTL আগের stream জব মুছে ফেলে (JOBS বড় হয়ে যাওয়া ঠেকায়)।"""
     now = time.time()
     with JOBS_LOCK:
         for old in [k for k, v in JOBS.items() if now - v.get("ts", now) > FILE_TTL]:
@@ -500,21 +1203,63 @@ def prune_jobs():
 
 
 def _picked_file(token):
-    """token দিয়ে তৈরি হওয়া ফাইলগুলোর মধ্যে সবচেয়ে বড়টি খুঁজে দেয়।"""
     try:
-        files = [
-            f for f in os.listdir(DL_DIR)
-            if f.startswith(token + ".") and not f.endswith((".part", ".ytdl"))
-        ]
+        files = [f for f in os.listdir(DL_DIR)
+                 if f.startswith(token + ".") and not f.endswith((".part", ".ytdl"))]
     except OSError:
         return None
     if not files:
         return None
-    return os.path.join(DL_DIR, max(files, key=lambda f: os.path.getsize(os.path.join(DL_DIR, f))))
+    return os.path.join(DL_DIR, max(
+        files, key=lambda f: os.path.getsize(os.path.join(DL_DIR, f))))
+
+
+def stream_headers(url):
+    """সোর্স CDN-এ পাঠানো হেডার (UA + প্রয়োজনে Referer)।"""
+    h = {"User-Agent": BROWSER_UA}
+    try:
+        host = urllib.parse.urlparse(url).netloc.lower()
+    except Exception:
+        return h
+    if "instagram" in host or "cdninstagram" in host:
+        h["Referer"] = "https://www.instagram.com/"
+    elif "facebook" in host or "fbcdn" in host:
+        h["Referer"] = "https://www.facebook.com/"
+    elif "tiktok" in host or "tiktokcdn" in host:
+        h["Referer"] = "https://www.tiktok.com/"
+    elif "twimg" in host:
+        h["Referer"] = "https://twitter.com/"
+    elif "pinimg" in host:
+        h["Referer"] = "https://www.pinterest.com/"
+    elif "dailymotion" in host:
+        h["Referer"] = "https://www.dailymotion.com/"
+    elif "vimeo" in host or "vimeocdn" in host:
+        h["Referer"] = "https://vimeo.com/"
+    return h
+
+
+def direct_download(url, token, on_progress):
+    """সরাসরি লিঙ্ক থেকে ফাইল ডাউনলোড (yt-dlp ছাড়া)।"""
+    ext = ext_of(url) or "mp4"
+    path = os.path.join(DL_DIR, f"{token}.{ext}")
+    req = urllib.request.Request(url, headers=stream_headers(url))
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        with open(path, "wb") as fh:
+            while True:
+                chunk = resp.read(STREAM_CHUNK)
+                if not chunk:
+                    break
+                fh.write(chunk)
+                done += len(chunk)
+                if on_progress:
+                    on_progress(done, total)
+    return path
 
 
 def run_job(job_id, url, selector):
-    """একটি ডাউনলোড জব চালায় এবং প্রগ্রেস আপডেট করে।"""
+    """একটি ডাউনলোড জব চালায় (direct হলে urllib, না হলে yt-dlp)।"""
     with JOBS_LOCK:
         job = JOBS[job_id]
 
@@ -522,6 +1267,22 @@ def run_job(job_id, url, selector):
         job["status"], job["error"] = "error", "downloads ফোল্ডার তৈরি করা যায়নি"
         return
 
+    # --- সরাসরি লিঙ্ক (ফলব্যাক) ---
+    if selector == "direct" or is_direct_media(url):
+        def on_progress(done, total):
+            job["bytes"] = done
+            if total:
+                job["percent"] = min(98, int(done * 100 / total))
+        try:
+            path = direct_download(url, job_id, on_progress)
+        except Exception as exc:
+            job["status"], job["error"] = "error", clean_err(exc)
+            return
+        job["file"] = path
+        job["percent"], job["status"] = 100, "done"
+        return
+
+    # --- yt-dlp ---
     parts = {}
 
     def progress_hook(d):
@@ -542,9 +1303,8 @@ def run_job(job_id, url, selector):
         if d.get("status") == "started":
             job["status"], job["percent"] = "merging", 99
 
-    outtmpl = os.path.join(DL_DIR, f"{job_id}.%(ext)s")
     extra = {
-        "outtmpl": outtmpl,
+        "outtmpl": os.path.join(DL_DIR, f"{job_id}.%(ext)s"),
         "progress_hooks": [progress_hook],
         "postprocessor_hooks": [post_hook],
         "merge_output_format": "mp4",
@@ -560,7 +1320,8 @@ def run_job(job_id, url, selector):
             break
         except Exception as exc:
             last_error = exc
-            print(f"[Download] client={_client_label(opts)} -> {clean_err(exc)}", flush=True)
+            print(f"[Download] client={_client_label(opts)} -> {clean_err(exc)}",
+                  flush=True)
 
     if last_error:
         job["status"], job["error"] = "error", clean_err(last_error)
@@ -586,16 +1347,13 @@ def prepare():
 
     cleanup_old_files()
     job_id = uuid.uuid4().hex
-
     with JOBS_LOCK:
         JOBS[job_id] = {
-            "status": "downloading",
-            "percent": 1,
-            "name": payload.get("name") or "video",
-            "ts": time.time(),
+            "status": "downloading", "percent": 1,
+            "name": payload.get("name") or "video", "ts": time.time(),
         }
-
-    threading.Thread(target=run_job, args=(job_id, url, selector), daemon=True).start()
+    threading.Thread(target=run_job, args=(job_id, url, selector),
+                     daemon=True).start()
     return jsonify(job=job_id)
 
 
@@ -606,38 +1364,29 @@ def status(job_id):
     if not job:
         return jsonify(status="error", error="জব পাওয়া যায়নি"), 404
     return jsonify(
-        status=job["status"],
-        percent=job["percent"],
-        error=job.get("error"),
-        bytes=job.get("bytes", 0),
+        status=job["status"], percent=job["percent"],
+        error=job.get("error"), bytes=job.get("bytes", 0),
         total=job.get("total", 0),
     )
 
 
 @app.get("/api/file/<job_id>")
 def get_file(job_id):
-    """তৈরি ফাইল ব্রাউজারে পাঠায় (PC/ফোনের Downloads এ অটো সেভ)।"""
     with JOBS_LOCK:
         job = JOBS.get(job_id)
-
     if not job or job["status"] != "done" or not job.get("file"):
         return "ফাইল প্রস্তুত নয়", 404
     if not os.path.exists(job["file"]):
         return "ফাইল আর নেই, আবার ডাউনলোড করুন", 410
-
     ext = os.path.splitext(job["file"])[1]
-    download_name = safe_name(job["name"]) + ext
-    return send_file(job["file"], as_attachment=True, download_name=download_name)
+    return send_file(job["file"], as_attachment=True,
+                     download_name=safe_name(job["name"]) + ext)
 
 
 # ============================================================
-# ৭. স্ট্রিমিং প্রক্সি
-# ------------------------------------------------------------
-# সার্ভারে কোনো ফাইল সেভ হয় না — সোর্স থেকে সরাসরি ইউজারের ব্রাউজারে যায়।
-# আসল CDN URL কখনো ব্রাউজারে যায় না — সবকিছু এখান দিয়ে প্রক্সি হয়।
+# ১০. স্ট্রিমিং প্রক্সি (সার্ভারে কোনো ফাইল সেভ হয় না)
 # ============================================================
 def _stream_error(msg, code=500):
-    """SEE বাটনের নতুন ট্যাবে পাঠযোগ্য ছোট এরর পেজ দেখায়।"""
     safe = html.escape(str(msg))
     page = f"""<!doctype html><html lang="bn"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>ত্রুটি</title></head>
@@ -651,10 +1400,8 @@ def _stream_error(msg, code=500):
 
 
 def _attachment_header(name, ext):
-    """Content-Disposition — বাংলা নাম থাকলে UTF-8 ফরম্যাটে (RFC 5987)।"""
     fname = f"{safe_name(os.path.splitext(name)[0])}.{ext}"
     ascii_name = fname.encode("ascii", "ignore").decode() or ""
-    # পুরো নাম বাংলা/ইউনিকোড হলে ASCII ফলব্যাক ফাঁকা হয়ে যায় → "video" বসাই
     if not os.path.splitext(ascii_name)[0].strip("._-"):
         ascii_name = f"video.{ext}"
     quoted = urllib.parse.quote(fname)
@@ -670,7 +1417,6 @@ def _cache_get(key):
 
 
 def _cache_put(key, data):
-    """resolve করা লিঙ্ক cache-এ রাখে (MEDIA_CACHE_TTL পর্যন্ত)।"""
     with CACHE_LOCK:
         if len(MEDIA_CACHE) > 100:
             cutoff = time.time() - MEDIA_CACHE_TTL
@@ -680,55 +1426,86 @@ def _cache_put(key, data):
 
 
 def resolve_stream(url, selector):
-    """yt-dlp দিয়ে সরাসরি স্ট্রিম লিঙ্ক বের করে — ডাউনলোড কিছু হয় না।
-    কোয়ালিটির জন্য আলাদা ভিডিও+অডিও লাগলে → mode="merge" (ffmpeg দিয়ে
-    লাইভ জোড়া), না হলে একটি সরাসরি লিঙ্ক → mode="single"।
-    """
+    """স্ট্রিম লিঙ্ক বের করে — ধাপ: direct → yt-dlp → ফলব্যাক।"""
     key = hashlib.sha1(f"{url}|{selector}".encode("utf-8")).hexdigest()
     cached = _cache_get(key)
     if cached:
         return cached
 
-    info = first_entry(extract(url, selector, label="Resolve"))
-    if not info:
-        raise RuntimeError("কোনো ভিডিও পাওয়া যায়নি")
-
-    requested = info.get("requested_formats") or []
-    if len(requested) >= 2 and requested[0].get("url") and requested[1].get("url"):
-        v_size = requested[0].get("filesize") or requested[0].get("filesize_approx") or 0
-        a_size = requested[1].get("filesize") or requested[1].get("filesize_approx") or 0
-        data = {
-            "mode": "merge",
-            "video_url": requested[0]["url"],
-            "audio_url": requested[1]["url"],
-            "video_headers": requested[0].get("http_headers") or {},
-            "audio_headers": requested[1].get("http_headers") or {},
-            "ext": "mp4",
-            "total": (v_size + a_size) if (v_size and a_size) else 0,
-        }
-    elif info.get("url"):
-        size = info.get("filesize") or info.get("filesize_approx") or 0
+    # ধাপ ১: সরাসরি মিডিয়া লিঙ্ক — কিছুই লাগে না
+    if selector == "direct" or is_direct_media(url):
         data = {
             "mode": "single",
-            "media_url": info["url"],
-            "headers": info.get("http_headers") or {},
-            "ext": info.get("ext") or "mp4",
-            "total": size,
+            "media_url": url,
+            "headers": stream_headers(url),
+            "ext": ext_of(url) or "mp4",
+            "total": 0,
         }
-    else:
-        raise RuntimeError("স্ট্রিম লিঙ্ক পাওয়া যায়নি")
+        _cache_put(key, data)
+        return data
 
-    _cache_put(key, data)
-    return data
+    # ধাপ ২: yt-dlp
+    try:
+        info = first_entry(extract(url, selector, label="Resolve"))
+    except Exception as exc:
+        print("[Resolve] yt-dlp ব্যর্থ ->", clean_err(exc), flush=True)
+        info = None
+
+    if info:
+        requested = info.get("requested_formats") or []
+        if (len(requested) >= 2 and requested[0].get("url")
+                and requested[1].get("url")):
+            v_size = (requested[0].get("filesize")
+                      or requested[0].get("filesize_approx") or 0)
+            a_size = (requested[1].get("filesize")
+                      or requested[1].get("filesize_approx") or 0)
+            data = {
+                "mode": "merge",
+                "video_url": requested[0]["url"],
+                "audio_url": requested[1]["url"],
+                "video_headers": requested[0].get("http_headers") or {},
+                "audio_headers": requested[1].get("http_headers") or {},
+                "ext": "mp4",
+                "total": (v_size + a_size) if (v_size and a_size) else 0,
+            }
+            _cache_put(key, data)
+            return data
+        if info.get("url"):
+            size = info.get("filesize") or info.get("filesize_approx") or 0
+            data = {
+                "mode": "single",
+                "media_url": info["url"],
+                "headers": info.get("http_headers") or stream_headers(info["url"]),
+                "ext": info.get("ext") or ext_of(info["url"]) or "mp4",
+                "total": size,
+            }
+            _cache_put(key, data)
+            return data
+
+    # ধাপ ৩: ফলব্যাক (সরাসরি পেজ বিশ্লেষণ)
+    result = fallback_extract(url)
+    link = _pick_link((result or {}).get("links") or [], selector)
+    if link:
+        data = {
+            "mode": "single",
+            "media_url": link["url"],
+            "headers": stream_headers(link["url"]),
+            "ext": link["ext"] or "mp4",
+            "total": link.get("size") or 0,
+        }
+        _cache_put(key, data)
+        return data
+
+    raise RuntimeError("স্ট্রিম লিঙ্ক পাওয়া যায়নি — ভিডিওটি প্রাইভেট বা "
+                       "সীমিত হতে পারে")
 
 
 @app.get("/api/resolve")
 def resolve():
-    """ডাউনলোড শুরুর আগে স্ট্রিম লিঙ্ক যাচাই করে + cache গরম করে।"""
     url = (request.args.get("u") or "").strip()
     selector = request.args.get("sel") or "best"
     if not url or not re.match(r"^https?://", url, re.I):
-        return jsonify(error="সঠিক লিংক দিন"), 400
+        return jsonify(error="সঠিক লিঙ্ক দিন"), 400
     try:
         data = resolve_stream(url, selector)
         return jsonify(ok=True, mode=data["mode"])
@@ -738,40 +1515,32 @@ def resolve():
 
 
 def open_ffmpeg_stream(inputs, maps, kind="merge"):
-    """ffmpeg দিয়ে সোর্স থেকে লাইভে প্রসেস করে stdout এ পাঠায়।
-    সার্ভারে কোনো ফাইল সেভ হয় না — পুরোটাই পাইপে স্ট্রিম হয়।
-    inputs: [(url, headers_dict), ...]
-    maps:   ["0:v:0", "1:a:0"] বা None (একটি সোর্স হলে)
-    kind:   "merge" → ভিডিও+অডিও জোড়া (mp4), "mp3" → অডিও কনভার্ট
-    """
+    """ffmpeg দিয়ে সোর্স থেকে লাইভে stdout-এ পাঠায়।"""
     if not HAS_FFMPEG:
         raise RuntimeError("এই কোয়ালিটি স্ট্রিম করতে ffmpeg লাগবে")
 
     def hdr_lines(h):
         return "".join(f"{k}: {v}\r\n" for k, v in (h or {}).items())
 
-    # YouTube কখনো ডিফল্ট UA দেখে 403 দেয় — সবসময় ব্রাউজার UA বসিয়ে দিই
-    browser_ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                  "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-
     cmd = [shutil.which("ffmpeg") or "ffmpeg",
            "-y", "-hide_banner", "-loglevel", "error", "-nostdin"]
     for media_url, headers in inputs:
         merged = dict(headers or {})
         if not any(k.lower() == "user-agent" for k in merged):
-            merged["User-Agent"] = browser_ua
+            merged["User-Agent"] = BROWSER_UA
         if merged:
             cmd += ["-headers", hdr_lines(merged)]
         cmd += ["-i", media_url]
 
     if kind == "mp3":
-        # শুধু অডিও তুলে MP3 এনকোড — পাইপে, কোনো টেম্প ফাইল ছাড়া
         cmd += ["-vn", "-c:a", "libmp3lame", "-q:a", "4", "-f", "mp3", "pipe:1"]
     else:
         if maps:
             for m in maps:
                 cmd += ["-map", m]
-        # পাইপে লেখার জন্য fragmented MP4 — ব্রাউজার সরাসরি প্লে করতে পারে
+        # HLS থেকে আসা AAC (ADTS) সরাসরি MP4-তে যায় না — কনভার্ট বার্নার লাগে
+        if any(re.search(r"\.m3u8(\?|$)", u, re.I) for u, _h in inputs):
+            cmd += ["-bsf:a", "aac_adtstoasc"]
         cmd += ["-c", "copy",
                 "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
                 "-f", "mp4", "pipe:1"]
@@ -789,11 +1558,7 @@ def _kill_proc(proc):
 
 @app.get("/api/stream")
 def stream_media():
-    """মূল স্ট্রিমিং এন্ডপয়েন্ট।
-    mode=dl  → ব্রাউজারের Downloads ফোল্ডারে (attachment)
-    mode=see → নতুন ট্যাবে ভিডিও প্লে (inline, target=_blank দিয়ে)
-    ইউজার শুধু আমাদের সার্ভারের লিঙ্ক দেখে, আসল সোর্স URL নয়।
-    """
+    """mode=dl → ডাউনলোড (attachment) · mode=see → নতুন ট্যাবে প্লে (inline)।"""
     url = (request.args.get("u") or "").strip()
     selector = request.args.get("sel") or "best"
     mode = "see" if request.args.get("mode") == "see" else "dl"
@@ -802,7 +1567,7 @@ def stream_media():
     job_id = re.sub(r"[^A-Za-z0-9_-]", "", request.args.get("job") or "")[:40] or None
 
     if not url or not re.match(r"^https?://", url, re.I):
-        return _stream_error("সঠিক লিংক দিন", 400)
+        return _stream_error("সঠিক লিঙ্ক দিন", 400)
 
     if job_id:
         prune_jobs()
@@ -820,7 +1585,6 @@ def stream_media():
         return _stream_error(clean_err(exc), 502)
 
     if conv == "mp3":
-        # অডিও সরাসরি MP3-এ কনভার্ট করে স্ট্রিম — সার্ভারে কিছু সেভ হয় না
         if data["mode"] != "single":
             return _stream_error("MP3 করার মতো অডিও লিঙ্ক পাওয়া যায়নি", 502)
         return _serve_ffmpeg(
@@ -829,21 +1593,17 @@ def stream_media():
         )
 
     if data["mode"] == "merge":
-        # আলাদা ভিডিও+অডিও লাগে (1080p+) —
-        #  ডাউনলোড: yt-dlp দিয়ে সার্ভারে জোড়া করে ফাইল পাঠানো। রেন্ডার ফ্রি প্ল্যানে
-        #  ffmpeg লাইভ-স্ট্রিম মার্জ যখন ব্যর্থ হয়, এ পথ সবসময় নির্ভরযোগ্যভাবে কাজ করে।
         if mode != "see":
             return _download_and_send(url, selector, name, job_id)
-        # SEE (নতুন ট্যাবে প্লে): ffmpeg দিয়ে লাইভ স্ট্রিম — সার্ভারে কিছু সেভ হয় না
         return _serve_ffmpeg(
             [(data["video_url"], data["video_headers"]),
              (data["audio_url"], data["audio_headers"])],
-            ["0:v:0", "1:a:0"], "video/mp4", mode, name, job_id, data.get("total") or 0,
+            ["0:v:0", "1:a:0"], "video/mp4", mode, name, job_id,
+            data.get("total") or 0,
         )
 
     media_url = data["media_url"]
     if re.search(r"\.(m3u8|mpd)(\?|$)", media_url, re.I):
-        # HLS/DASH ম্যানিফেস্ট → ffmpeg দিয়ে লাইভ remux (কোনো ফাইল সেভ হয় না)
         return _serve_ffmpeg(
             [(media_url, data.get("headers"))], None, "video/mp4",
             mode, name, job_id, data.get("total") or 0,
@@ -852,8 +1612,7 @@ def stream_media():
 
 
 def _serve_single(data, mode, name, job_id):
-    """একটি সরাসরি লিঙ্ক হলে বাইট বাইট প্রক্সি করে পাঠায়
-    (Range সমর্থিত → SEEতে স্ক্রাব চলে)।"""
+    """একটি সরাসরি লিঙ্ক বাইট বাইট প্রক্সি করে পাঠায় (Range সমর্থিত)।"""
     upstream_headers = dict(data.get("headers") or {})
     client_range = request.headers.get("Range")
     if client_range:
@@ -898,7 +1657,8 @@ def _serve_single(data, mode, name, job_id):
                     break
                 done += len(chunk)
                 if total:
-                    _job_set(job_id, bytes=done, percent=min(99, int(done * 100 / total)))
+                    _job_set(job_id, bytes=done,
+                             percent=min(99, int(done * 100 / total)))
                 else:
                     _job_set(job_id, bytes=done)
                 yield chunk
@@ -916,14 +1676,12 @@ def _serve_single(data, mode, name, job_id):
 
 
 def _serve_ffmpeg(inputs, maps, mime, mode, name, job_id, total, kind="merge"):
-    """ffmpeg পাইপ থেকে স্ট্রিম (merge / HLS / MP3) — কোনো টেম্প ফাইল লাগে না।"""
     try:
         proc = open_ffmpeg_stream(inputs, maps, kind)
     except Exception as exc:
         _job_fail(job_id, clean_err(exc))
         return _stream_error(clean_err(exc), 500)
 
-    # stderr বাক না পড়ে যাওয়ার জন্য আলাদা থ্রেডে পড়তে থাকে
     err_lines = []
 
     def _drain():
@@ -937,7 +1695,8 @@ def _serve_ffmpeg(inputs, maps, mime, mode, name, job_id, total, kind="merge"):
 
     out = {"Content-Type": mime or "video/mp4", "Cache-Control": "no-store"}
     if mode != "see":
-        out["Content-Disposition"] = _attachment_header(name, "mp3" if kind == "mp3" else "mp4")
+        out["Content-Disposition"] = _attachment_header(
+            name, "mp3" if kind == "mp3" else "mp4")
 
     if request.method == "HEAD":
         _kill_proc(proc)
@@ -952,7 +1711,8 @@ def _serve_ffmpeg(inputs, maps, mime, mode, name, job_id, total, kind="merge"):
                     break
                 done += len(chunk)
                 if total:
-                    _job_set(job_id, bytes=done, percent=min(99, int(done * 100 / total)))
+                    _job_set(job_id, bytes=done,
+                             percent=min(99, int(done * 100 / total)))
                 else:
                     _job_set(job_id, bytes=done)
                 yield chunk
@@ -981,12 +1741,7 @@ def _serve_ffmpeg(inputs, maps, mime, mode, name, job_id, total, kind="merge"):
 
 
 def _download_and_send(url, selector, name, job_id):
-    """মার্জ কোয়ালিটির ডাউনলোড (ভিডিও+অডিও আলাদা) — yt-dlp দিয়ে সার্ভারে জোড়া
-    করে ফাইলটি ব্রাউজারে পাঠায়। ffmpeg লাইভ-স্ট্রিম মার্জ রেন্ডারে ব্যর্থ হলেও
-    এ পথ নির্ভরযোগ্যভাবে কাজ করে (yt-dlp নিজেই URL/হেডার সামলায়)।
-    প্রগ্রেস JOBS-এ যায় → ফ্রন্টএন্ড শতাংশ/স্পিড দেখায়।
-    ফাইল পাঠানো শেষ হলেই মুছে যায় — সার্ভারে কিছু থাকে না (TTL ক্লিনআপ সুরক্ষা)।
-    """
+    """মার্জ কোয়ালিটির ডাউনলোড — yt-dlp দিয়ে সার্ভারে জোড়া করে পাঠায়।"""
     if not ensure_dl_dir():
         return _stream_error("downloads ফোল্ডার তৈরি করা যায়নি", 500)
 
@@ -1021,7 +1776,8 @@ def _download_and_send(url, selector, name, job_id):
             break
         except Exception as exc:
             last_error = exc
-            print(f"[MergeDL] client={_client_label(opts)} -> {clean_err(exc)}", flush=True)
+            print(f"[MergeDL] client={_client_label(opts)} -> {clean_err(exc)}",
+                  flush=True)
 
     if last_error:
         _job_fail(job_id, clean_err(last_error))
@@ -1064,7 +1820,7 @@ def _download_and_send(url, selector, name, job_id):
 
 
 # ============================================================
-# ৮. মূল
+# ১১. মূল
 # ============================================================
 def print_banner(port):
     print("=" * 45)
@@ -1081,6 +1837,7 @@ def print_banner(port):
         print("  ffmpeg : পাওয়া গেছে (HD মার্জ চালু)")
     else:
         print("  ffmpeg : নেই (শুধু অডিও+ভিডিও একসাথে থাকা কোয়ালিটি দেখাবে)")
+    print("  ফলব্যাক: yt-dlp ছাড়াও পেজ থেকে ভিডিও লিঙ্ক তোলা চালু")
     print("=" * 45, flush=True)
 
 
